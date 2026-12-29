@@ -212,19 +212,26 @@ function birthdays() {
 }
 
 /* ---- 名簿 ---- */
-const forSearch = s => toKana(s).toLowerCase().replace(/[\s-]/g, "");
+const forSearch = s => String(s ?? "").normalize("NFKC").replace(/[\u3041-\u3096]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60)).toLowerCase().replace(/[\s-]/g, "");
+function inMemo(memo, q) {               // メモは1行ずつ探し、見つかった所の前後を結果に出す
+  const line = q && memo.split("\n").find(t => forSearch(t).includes(q)); if (!line) return null;
+  const edge = (lo, hi, ok) => { while (hi - lo > 1) { const c = (lo + hi) >> 1; if (ok(c)) lo = c; else hi = c; } return [lo, hi]; };
+  const [from] = edge(0, line.length, i => forSearch(line.slice(i)).includes(q)), [, to] = edge(from, line.length, i => !forSearch(line.slice(from, i)).includes(q));
+  const head = Math.max(0, from - 8);
+  return el("small", { class: "hit" }, "メモ：" + (head ? "…" : "") + line.slice(head, from), el("mark", { text: line.slice(from, to) }), line.slice(to, to + 60));
+}
 function book() {
   const box = el("div");
   const draw = () => {
-    const q = forSearch(query), hit = S.people.filter(p => [p.name, p.kana, p.zip, p.addr, p.tel, p.mail].some(v => forSearch(v).includes(q))).sort(byKana);
+    const q = forSearch(query), found = new Map(S.people.map(p => [p, inMemo(p.memo, q)])), hit = S.people.filter(p => found.get(p) || [p.name, p.kana, p.zip, p.addr, p.tel, p.mail].some(v => forSearch(v).includes(q))).sort(byKana);
     box.replaceChildren(el("h2", { class: "sec", text: `${hit.length}人` }), hit.length
       ? el("ul", { class: "list" }, ...hit.map(p => { const [y, m, d] = parts(p.birth);
-        return el("li", { class: "row" }, el("button", { type: "button", class: "who wide", onclick: () => detail(p.id) }, p.kana ? el("small", { class: "kana", text: p.kana }) : null, el("strong", { text: p.name }), el("small", { text: `${age(p.birth)}歳・${y}年${m}月${d}日` }))); }))
+        return el("li", { class: "row" }, el("button", { type: "button", class: "who wide", onclick: () => detail(p.id) }, p.kana ? el("small", { class: "kana", text: p.kana }) : null, el("strong", { text: p.name }), el("small", { text: `${age(p.birth)}歳・${y}年${m}月${d}日` }), found.get(p))); }))
       : el("p", { class: "empty", text: S.people.length ? "見つかりません。別の言葉で探してください。" : "名簿がまだありません。「追加」から入れてください。" }));
   };
   draw();
   return [el("div", { class: "head" }, el("h1", { text: "名簿" }), btn("追加", () => form())),
-    el("input", { class: "search", type: "search", "aria-label": "名簿を探す", placeholder: "氏名・フリガナ・住所・電話で探す", value: query, oninput: e => { query = e.target.value; draw(); } }), box];
+    el("input", { class: "search", type: "search", "aria-label": "名簿を探す", placeholder: "氏名・住所・電話・メモで探す", value: query, oninput: e => { query = e.target.value; draw(); } }), box];
 }
 function detail(id) {
   const p = S.people.find(x => x.id === id); if (!p) return;

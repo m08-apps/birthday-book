@@ -101,6 +101,8 @@ nav svg,.arrow svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-w
 h1{font-size:26px}
 .kana{display:block;font-size:13px;color:var(--sub)}
 .who.wide{padding-left:16px}
+.hit{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hit mark{background:#FFE9A8;color:var(--ink);border-radius:3px}
 .gap{margin-top:20px}
 .empty .btn{display:block;width:100%;margin-top:12px}
 .back{margin-top:12px}
