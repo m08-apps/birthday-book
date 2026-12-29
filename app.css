@@ -148,3 +148,48 @@ h1{font-size:26px}
 .reel:focus-visible{outline-offset:-3px;border-radius:8px}
 /* 横にはずれないようにする（指の斜めの動きで画面が横に動くのを防ぐ） */
 main,.sheet{overflow-x:hidden;touch-action:pan-y pinch-zoom}
+
+/* パソコンの広い画面：タブを左に置き、内容を横に並べる。横向きのスマホは高さが足りないので対象にしない */
+@media (min-width:900px) and (min-height:500px){
+  body{background:var(--bg);font-size:18px}
+  .phone{max-width:none;flex-direction:row}
+  nav{order:-1;flex:none;width:224px;flex-direction:column;gap:4px;padding:24px 12px;border-top:0;border-right:1px solid var(--line)}
+  nav button{flex:none;flex-direction:row;justify-content:flex-start;gap:12px;min-height:52px;padding:0 14px;border-radius:12px;font-size:18px}
+  nav button[aria-current]{background:var(--main-soft)}
+  .badge{position:static;margin-left:auto;font-size:14px;min-width:24px;height:24px;line-height:24px;border-radius:12px}
+  main{min-width:0;padding:32px max(32px,calc((100% - 1160px)/2)) 40px}
+  .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px;background:none;border:0;border-radius:0;overflow:visible}
+  .row,.row:first-child{background:var(--card);border:1px solid var(--line);border-radius:14px}
+  .row.today{background:var(--today-soft)}
+  .search{max-width:480px}
+  main[data-tab=set]>*{max-width:800px}
+  .empty .btn{max-width:320px;margin-left:auto;margin-right:auto}
+  .sheet{inset:0;margin:auto;width:600px;height:fit-content;border-radius:20px;padding:24px;animation-name:pop}
+  .toast{left:0;right:0;bottom:24px;width:480px;margin:0 auto}
+  /* 文字は、スマホより一回り大きくする */
+  h1,.month h1,.head h1{font-size:30px}
+  .sheet h2{font-size:25px}
+  .sumhead strong{font-size:23px}
+  .num b{font-size:40px}
+  .count b{font-size:46px}
+  .day{width:68px}
+  .day b{font-size:28px}
+  .who strong,.set h2{font-size:20px}
+  .sec,.num,.note,.set p,.field span,.sheet dt{font-size:17px}
+  .sheet dt{width:88px}
+  .who small,.sumhead small,.state,.picked small,.zip p,.weak,.foot,.bad,.err{font-size:16px}
+  .day span,.kana,.who small.kana{font-size:15px}
+  .faces span{font-size:21px}
+}
+@media (min-width:1360px) and (min-height:500px){   /* 3か月を横に並べるのは、文字が折り返さない幅から */
+  main[data-tab=home]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-content:start}
+  main[data-tab=home]>*{grid-column:1/-1;margin-top:0}
+  main[data-tab=home]>.sum{grid-column:auto;padding:20px}
+  .sumhead{flex-wrap:wrap}
+  .sumhead strong,.sumhead small{white-space:nowrap}
+  .sumhead svg{margin-left:auto}
+  .state{order:1;flex:0 0 100%;margin-left:0;min-height:1.5em}
+  .nums{margin:10px 0 14px;flex-direction:column;gap:4px}
+  .num{white-space:nowrap}
+}
+@media (hover:hover){.sum:hover,.arrow:hover{border-color:#81908A}.who:hover strong{text-decoration:underline}nav button:hover{color:var(--main)}}
