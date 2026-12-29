@@ -256,6 +256,7 @@ function zipHelper(zip, addr) {          // 郵便番号の欄の下に、結果
   return box;
 }
 /* ---- 生年月日のリール（年・月・日を指で回す） ---- */
+const REEL_HOLD = 4;                     // 目盛りの引っかかり。1で無し、大きいほど強い
 const REEL_H = 36, REEL_R = 90;                       // 1行の高さと、円筒の半径。app.css の .reel と合わせる
 const firstBirth = () => `${Y - 18}-06-01`;   // 初期値：今の年から18年前の6月1日
 /* 1つ動くごとの「カチッ」。音はその場で作り、ファイルも通信も使わない */
@@ -302,7 +303,7 @@ function reel(value, decided) {          // decided：登録済みの日は、�
     let bent = [];
     const bend = () => {
       const pos = c.scrollTop / REEL_H, mid = Math.round(pos), next = [];
-      const off = pos - mid, held = mid + Math.sign(off) * Math.pow(Math.abs(off) * 2, 2.4) / 2;   // 目盛りの所で粘り、次へカチッと送る
+      const off = pos - mid, held = mid + Math.sign(off) * Math.pow(Math.abs(off) * 2, REEL_HOLD) / 2;   // 目盛りの所で粘り、次へカチッと送る
       for (let i = Math.max(0, mid - 5); i <= Math.min(count * copies - 1, mid + 5); i++) {
         const flat = (i - pos) * REEL_H, turn = (i - held) * REEL_H / REEL_R, face = rows[i].firstChild;
         face.style.visibility = Math.abs(turn) < 1.5 ? "" : "hidden";
