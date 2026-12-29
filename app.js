@@ -255,14 +255,49 @@ function zipHelper(zip, addr) {          // 郵便番号の欄の下に、結果
   zip.addEventListener("input", look); loadZip().catch(() => {});
   return box;
 }
+/* ---- 生年月日のリール（年・月・日を指で回す） ---- */
+const REEL_H = 36;                       // 1行の高さ。app.css の .reel と合わせる
+const firstBirth = () => `${Y - 18}-06-01`;   // 初期値：今の年から18年前の6月1日
+function reel(value) {
+  let [y, m, d] = parts(value);
+  const text = el("p", { class: "picked", "aria-live": "polite" });
+  const column = (label, from, to, now, onpick) => {
+    const rows = [], c = el("div", { class: "reel", role: "spinbutton", tabindex: 0, "aria-label": `生年月日の${label}` });
+    for (let n = from; n <= to; n++) rows.push(el("div", { text: n + label, onclick: () => c.go(n, true) }));
+    let cur = now, last = to;
+    c.append(...rows);
+    c.mark = () => { rows.forEach((x, i) => x.classList.toggle("on", i === cur - from)); c.setAttribute("aria-valuenow", cur); c.setAttribute("aria-valuetext", cur + label); };
+    c.go = (n, smooth) => c.scrollTo({ top: (Math.min(last, Math.max(from, n)) - from) * REEL_H, behavior: smooth && !matchMedia("(prefers-reduced-motion:reduce)").matches ? "smooth" : "instant" });
+    c.limit = n => { last = n; rows.forEach((x, i) => x.hidden = i + from > n); if (cur > n) { cur = n; c.go(n); } c.mark(); return cur; };
+    c.addEventListener("scroll", () => {
+      const n = Math.min(last, Math.max(from, from + Math.round(c.scrollTop / REEL_H)));
+      if (n !== cur) { cur = n; c.mark(); onpick(n); }
+    });
+    c.addEventListener("keydown", e => { const step = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10 }[e.key]; if (step) { e.preventDefault(); c.go(cur + step); } });
+    c.mark(); return c;
+  };
+  const show = () => { d = days.limit(lastDay(y, m)); text.textContent = validIso(box.value) ? `${y}年（${wareki(box.value)}）${m}月${d}日・${age(box.value)}歳` : `${y}年${m}月${d}日（まだ来ていない日です）`; };
+  const years = column("年", 1900, Math.max(Y, y), y, n => { y = n; show(); });
+  const months = column("月", 1, 12, m, n => { m = n; show(); });
+  const days = column("日", 1, 31, d, n => { d = n; show(); });
+  const box = el("div", { class: "birth" }, text, el("div", { class: "reels" }, years, months, days));
+  Object.defineProperty(box, "value", { get: () => `${y}-${pad(m)}-${pad(d)}` });
+  box.focus = () => years.focus();
+  box.start = () => { const v = [y, m, d]; [years, months, days].forEach((c, i) => c.go(v[i])); };   // 画面に出てから位置を合わせる
+  show(); return box;
+}
 function form(id) {
   const p = id ? S.people.find(x => x.id === id) : null, f = {}, err = el("p", { class: "err", role: "alert" });
   const field = (k, label, attrs) => { f[k] = el("input", { value: p?.[k] || "", autocomplete: "off", ...attrs }); return el("label", { class: "field" }, el("span", { text: label }), f[k]); };
+  f.birth = reel(p?.birth || firstBirth()); let sure = false;
   const save = async e => {
     e.preventDefault();
     const v = normalize(Object.fromEntries(FIELDS.map(k => [k, f[k].value]))), bad = check(v);
     FIELDS.forEach(k => f[k].removeAttribute("aria-invalid"));
     if (bad) { err.textContent = bad[1]; f[bad[0]].setAttribute("aria-invalid", "true"); f[bad[0]].focus(); return; }
+    if (!p && v.birth === firstBirth() && !sure) {   // 回し忘れのまま保存しない
+      sure = true; err.textContent = `生年月日が最初の${Y - 18}年6月1日のままです。正しければ、もう一度「保存」を押してください。`; return;
+    }
     if (!await commit(() => { if (p) Object.assign(S.people.find(x => x.id === id), v); else S.people.push({ id: crypto.randomUUID(), ...v }); })) return;
     close(); render(); toast("保存しました");
   };
@@ -275,11 +310,12 @@ function form(id) {
   const zipField = field("zip", "郵便番号", { inputmode: "numeric", maxlength: 10, placeholder: "7桁を入れると住所が入ります" }), addrField = field("addr", "住所", { maxlength: 120 });
   openFixed(title, el("form", { novalidate: true, onsubmit: save }, el("h2", { text: title }),
     field("name", "氏名（必須）", { maxlength: 40 }), field("kana", "フリガナ", { maxlength: 60, placeholder: "ひらがなで入れてもカタカナになります" }),
-    field("birth", "生年月日（必須）", { type: "date", min: "1900-01-01", max: todayIso() }),
+    el("div", { class: "field", role: "group", "aria-label": "生年月日（必須）" }, el("span", { text: "生年月日（必須）" }), f.birth),
     field("tel", "電話番号", { type: "tel", maxlength: 20 }), field("mail", "メールアドレス", { type: "email", maxlength: 254, autocapitalize: "none", spellcheck: "false" }),
     zipField, zipHelper(f.zip, f.addr), addrField, field("memo", "メモ", { maxlength: 200 }), err,
     el("div", { class: "acts" }, btn("キャンセル", close, "sub"), el("button", { class: "btn", text: "保存" })),
     p ? el("div", { class: "acts" }, btn("この人を削除", remove, "del")) : null));
+  f.birth.start();
 }
 
 /* ---- 設定 ---- */
