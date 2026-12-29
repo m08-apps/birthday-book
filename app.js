@@ -14,6 +14,8 @@ const todayIso = () => `${Y}-${pad(M)}-${pad(D)}`;
 
 /* ---- 文字の整形と確認 ---- */
 const clean = (s, max) => String(s ?? "").normalize("NFC").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max);
+/* メモは改行を残し、長さの上限を設けない */
+const toMemo = s => String(s ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ").replace(/^\s*\n/, "").trimEnd();
 const toKana = s => clean(String(s ?? "").normalize("NFKC"), 60).replace(/[\u3041-\u3096]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
 const toHalf = s => String(s ?? "").normalize("NFKC").replace(/[‐‑–—―−ー]/g, "-").trim();
 function toTel(s) {                      // Excelで先頭の0が消えた番号は補う
@@ -43,7 +45,7 @@ function toIso(s) {                      // 1980/1/2、1980年1月2日、昭和5
   return validIso(iso) ? iso : "";
 }
 function normalize(p) {
-  return { name: clean(p.name, 40), kana: toKana(p.kana), birth: String(p.birth ?? ""), tel: toTel(p.tel), mail: toHalf(p.mail), zip: toZip(p.zip), addr: clean(p.addr, 120), memo: clean(p.memo, 200) };
+  return { name: clean(p.name, 40), kana: toKana(p.kana), birth: String(p.birth ?? ""), tel: toTel(p.tel), mail: toHalf(p.mail), zip: toZip(p.zip), addr: clean(p.addr, 120), memo: toMemo(p.memo) };
 }
 function check(p) {                      // 問題があれば [欄の名前, 理由]
   if (!p.name) return ["name", "氏名を入れてください。"];
@@ -231,8 +233,8 @@ function detail(id) {
     item("生年月日", `${y}年（${wareki(p.birth)}）${m}月${d}日`), item("年齢", `${age(p.birth)}歳`),
     item("電話", p.tel ? el("a", { href: "tel:" + p.tel.replace(/[^\d+]/g, ""), text: p.tel }) : "未入力"),
     item("メール", p.mail ? el("a", { href: "mailto:" + encodeURIComponent(p.mail).replace("%40", "@"), text: p.mail }) : "未入力"),
-    item("住所", [p.zip && "〒" + p.zip, p.addr].filter(Boolean).join(" ") || "未入力"), item("メモ", p.memo || "なし")),
-    el("div", { class: "acts" }, btn("閉じる", close, "sub"), btn("編集", () => form(id))));
+    item("住所", [p.zip && "〒" + p.zip, p.addr].filter(Boolean).join(" ") || "未入力"), el("div", { class: "memo" }, el("dt", { text: "メモ" }), el("dd", { text: p.memo || "なし" }))),
+    el("div", { class: "acts stay" }, btn("閉じる", close, "sub"), btn("編集", () => form(id))));
 }
 /* ---- 郵便番号から住所（データはアプリに内蔵。調べるときも外へは送らない） ---- */
 let zipReady;
@@ -448,14 +450,21 @@ function form(id) {
   const title = p ? "名簿を編集" : "名簿に追加";
   const zipField = field("zip", "郵便番号", { inputmode: "numeric", maxlength: 10, placeholder: "7桁を入れると住所が入ります" }), addrField = field("addr", "住所", { maxlength: 120 });
   const nameField = field("name", "氏名（必須）", { maxlength: 40 }), kanaField = field("kana", "フリガナ", { maxlength: 60, placeholder: "氏名を打つと入ります" });
+  f.memo = el("textarea", { rows: 4, autocomplete: "off", placeholder: "改行して、いくつでも書けます" }, p?.memo || "");
+  const memoField = el("label", { class: "field" }, el("span", { text: "メモ" }), f.memo);
+  const grow = () => {                   // 書いた分だけ欄を伸ばす（上限は app.css。超えたら欄の中で動かす）
+    const s = f.memo.closest(".sheet"), top = s.scrollTop, in_ = f.memo.scrollTop;
+    f.memo.style.height = "auto"; f.memo.style.height = f.memo.scrollHeight + 2 + "px"; s.scrollTop = top; f.memo.scrollTop = in_;
+  };
+  f.memo.addEventListener("input", grow);
   openFixed(title, el("form", { novalidate: true, onsubmit: save }, el("h2", { text: title }),
     nameField, kanaField, kanaHelper(f.name, f.kana),
     el("div", { class: "field", role: "group", "aria-label": "生年月日（必須）" }, el("span", { text: "生年月日（必須）" }), f.birth),
     field("tel", "電話番号", { type: "tel", maxlength: 20 }), field("mail", "メールアドレス", { type: "email", maxlength: 254, autocapitalize: "none", spellcheck: "false" }),
-    zipField, zipHelper(f.zip, f.addr), addrField, field("memo", "メモ", { maxlength: 200 }), err,
+    zipField, zipHelper(f.zip, f.addr), addrField, memoField, err,
     el("div", { class: "acts" }, btn("キャンセル", close, "sub"), el("button", { class: "btn", text: "保存" })),
     p ? el("div", { class: "acts" }, btn("この人を削除", remove, "del")) : null));
-  f.birth.start();
+  f.birth.start(); grow();
 }
 
 /* ---- 設定 ---- */
@@ -570,7 +579,7 @@ function ready(file, n) {                // iPhoneでは共有画面から「フ
 }
 async function restore() {
   const file = await pick(".txt,.json,text/plain"); if (!file) return;
-  if (file.size > 2e7) return toast("控えのファイルではありません");
+  if (file.size > 2e8) return toast("控えのファイルではありません");
   const text = await file.text(); let head; try { head = JSON.parse(text); } catch { /* 下で知らせる */ }
   if (head?.app !== "birthday-book") return toast("控えのファイルではありません");
   const [a, fa] = passField("パスワード", "current-password"), err = el("p", { class: "err", role: "alert" }), ok = el("button", { class: "btn", text: "開く" });
