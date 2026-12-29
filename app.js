@@ -255,6 +255,56 @@ function zipHelper(zip, addr) {          // 郵便番号の欄の下に、結果
   zip.addEventListener("input", look); loadZip().catch(() => {});
   return box;
 }
+/* ---- 氏名を打ったときの読みから、フリガナを入れる ----
+   漢字に変わる前に打った「ひらがな」を、文字のかたまりごとに覚えておく。辞書も通信も使わない。
+   貼り付けなど、読みを打っていない漢字があるときは、間違いを入れずに空のままにする */
+const isKana = t => /^[\u3041-\u3096\u30a1-\u30ff\uff66-\uff9f\s]+$/.test(t);
+function kanaHelper(name, kana) {
+  const box = el("div", { class: "zip", role: "status" });
+  let parts = name.value ? [{ t: name.value, k: isKana(name.value) ? name.value : null }] : [];
+  let composing = false, raw = "", fresh = false, filled = "";
+  const piece = t => ({ t, k: isKana(t) ? t : null });
+  const change = () => {                 // 前の文字と見くらべて、変わった所だけを取り出す
+    const a = parts.map(x => x.t).join(""), b = name.value; let s = 0, e = 0;
+    while (s < a.length && s < b.length && a[s] === b[s]) s++;
+    while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+    return { same: a === b, s, end: a.length - e, put: b.slice(s, b.length - e) };
+  };
+  const listen = () => {                 // 変換する前の読みを覚える（ローマ字入力の打ちかけは除く）
+    const { s, put } = change(), t = put.replace(/[a-zａ-ｚ]{1,3}$/i, "");
+    if (!t || !isKana(t)) return;
+    if (fresh && t.length > 1) {         // 前半だけ変換したとき、残りの読みを前のかたまりから外す
+      let at = 0; const prev = parts.find(x => (at += x.t.length) === s);
+      if (prev?.k && !isKana(prev.t) && prev.k.length > t.length && prev.k.endsWith(t)) prev.k = prev.k.slice(0, -t.length);
+    }
+    fresh = false; raw = t + (/[^a-zａ-ｚ][nｎ]$/i.test(put) ? "ん" : "");
+  };
+  const settle = byIme => {
+    const { same, s, end, put } = change(); if (same) return;
+    const left = [], right = [], gone = []; let at = 0;
+    for (const x of parts) {
+      const from = at, to = at += x.t.length;
+      if (to <= s) left.push(x); else if (from >= end) right.push(x);
+      else {
+        if (from < s) left.push(piece(x.t.slice(0, s - from)));
+        if (to > end) right.unshift(piece(x.t.slice(end - from)));
+        gone.push(from >= s && to <= end ? x : piece(x.t.slice(Math.max(0, s - from), end - from)));
+      }
+    }
+    const old = gone.length && gone.every(x => x.k !== null && (byIme || isKana(x.t))) ? gone.map(x => x.k).join("") : null;
+    const read = isKana(put) ? put : /\p{Script=Han}/u.test(put) ? (byIme && raw) || old : null;
+    parts = [...left, ...(put ? [{ t: put, k: read }] : []), ...right];
+    if (kana.value && kana.value !== filled) return;   // 手で入れたフリガナは、勝手に書きかえない
+    const all = parts.every(x => x.k !== null) ? toKana(parts.map(x => x.k).join("")) : "";
+    kana.value = filled = all;
+    box.replaceChildren(...(all ? [el("p", { text: "打った読みから入れました。違うときは直してください。" })] : name.value.trim() ? [el("p", { text: "読みが分かりません。フリガナを入れてください。" })] : []));
+  };
+  name.addEventListener("compositionstart", () => { composing = fresh = true; raw = ""; });
+  name.addEventListener("compositionend", () => { composing = false; settle(true); raw = ""; });
+  name.addEventListener("input", () => { if (composing) listen(); else settle(false); });
+  kana.addEventListener("input", () => box.replaceChildren());
+  return box;
+}
 /* ---- 生年月日のリール（年・月・日を指で回す） ---- */
 const REEL_HOLD = 1;                     // 目盛りの引っかかり。1で無し、大きいほど強い
 const REEL_H = 36, REEL_R = 90;                       // 1行の高さと、円筒の半径。app.css の .reel と合わせる
@@ -380,8 +430,9 @@ function form(id) {
   };
   const title = p ? "名簿を編集" : "名簿に追加";
   const zipField = field("zip", "郵便番号", { inputmode: "numeric", maxlength: 10, placeholder: "7桁を入れると住所が入ります" }), addrField = field("addr", "住所", { maxlength: 120 });
+  const nameField = field("name", "氏名（必須）", { maxlength: 40 }), kanaField = field("kana", "フリガナ", { maxlength: 60, placeholder: "氏名を打つと入ります" });
   openFixed(title, el("form", { novalidate: true, onsubmit: save }, el("h2", { text: title }),
-    field("name", "氏名（必須）", { maxlength: 40 }), field("kana", "フリガナ", { maxlength: 60, placeholder: "ひらがなで入れてもカタカナになります" }),
+    nameField, kanaField, kanaHelper(f.name, f.kana),
     el("div", { class: "field", role: "group", "aria-label": "生年月日（必須）" }, el("span", { text: "生年月日（必須）" }), f.birth),
     field("tel", "電話番号", { type: "tel", maxlength: 20 }), field("mail", "メールアドレス", { type: "email", maxlength: 254, autocapitalize: "none", spellcheck: "false" }),
     zipField, zipHelper(f.zip, f.addr), addrField, field("memo", "メモ", { maxlength: 200 }), err,
