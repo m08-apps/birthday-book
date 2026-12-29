@@ -266,19 +266,24 @@ function wakeTick() {                    // 音は、画面を押したあとで
     sound ??= new AudioContext(); if (sound.state !== "running") sound.resume().catch(() => {});
   } catch { /* 音が使えない端末では鳴らさない */ }
 }
+/* iPhoneは、画面を押したその瞬間に準備しないと音が出ない。PCは準備に時間がかかるので、押したあとに回す */
+document.addEventListener("click", () => { if (sound?.state === "running") return; if (navigator.maxTouchPoints) wakeTick(); else setTimeout(wakeTick, 400); }, true);
 function tick() {
   const t = performance.now(); if (t - lastTick < 25) return; lastTick = t;
   if (sound?.state === "running") {
-    const o = sound.createOscillator(), g = sound.createGain(), s = sound.currentTime;
-    o.type = "triangle"; o.frequency.setValueAtTime(2200, s); o.frequency.exponentialRampToValueAtTime(500, s + .012);
-    g.gain.setValueAtTime(.18, s); g.gain.exponentialRampToValueAtTime(.001, s + .018);
-    o.connect(g).connect(sound.destination); o.start(s); o.stop(s + .02);
+    const s = sound.currentTime;
+    for (const [type, from, to, loud, len] of [["square", 3200, 900, .1, .008], ["sine", 420, 160, .5, .03]]) {   // 「カチ」＋低い「コツ」
+      const o = sound.createOscillator(), g = sound.createGain();
+      o.type = type; o.frequency.setValueAtTime(from, s); o.frequency.exponentialRampToValueAtTime(to, s + len);
+      g.gain.setValueAtTime(loud, s); g.gain.exponentialRampToValueAtTime(.001, s + len);
+      o.connect(g).connect(sound.destination); o.start(s); o.stop(s + len + .005);
+    }
   }
   if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(5);   // iPhoneには振動の命令が無い
 }
 function reel(value, decided) {          // decided：登録済みの日は、確定した形で出す
   let [y, m, d] = parts(value);
-  const band = el("div", { class: "band" });   // 選択中の帯。1つ動くごとに一瞬濃くする
+  const band = el("div", { class: "band" });   // 選択中の帯。色は変えない
   const text = el("p", { class: "picked", "aria-live": "polite" });
   /* copies を2以上にすると、同じ並びをくり返して端をなくす（ループ）。止まったら真ん中の組へ戻す */
   const column = (label, from, count, copies, now, onpick) => {
@@ -297,8 +302,9 @@ function reel(value, decided) {          // decided：登録済みの日は、�
     let bent = [];
     const bend = () => {
       const pos = c.scrollTop / REEL_H, mid = Math.round(pos), next = [];
+      const off = pos - mid, held = mid + Math.sign(off) * Math.pow(Math.abs(off) * 2, 2.4) / 2;   // 目盛りの所で粘り、次へカチッと送る
       for (let i = Math.max(0, mid - 5); i <= Math.min(count * copies - 1, mid + 5); i++) {
-        const flat = (i - pos) * REEL_H, turn = flat / REEL_R, face = rows[i].firstChild;
+        const flat = (i - pos) * REEL_H, turn = (i - held) * REEL_H / REEL_R, face = rows[i].firstChild;
         face.style.visibility = Math.abs(turn) < 1.5 ? "" : "hidden";
         face.style.transform = `translateY(${(REEL_R * Math.sin(turn) - flat).toFixed(2)}px) scaleY(${Math.max(0, Math.cos(turn)).toFixed(3)})`;
         next.push(face);
@@ -318,7 +324,7 @@ function reel(value, decided) {          // decided：登録済みの日は、�
       const i = Math.min(count * copies - 1, Math.max(0, Math.round(c.scrollTop / REEL_H))), n = valueAt(i);
       settle(); if (i === at) return;
       at = i; const moved = n !== cur; cur = n; mark();
-      if (moved) { tick(); band.animate?.([{ background: "#A9D3C8" }, { background: "#E1EFEB" }], { duration: 140, easing: "ease-out" }); onpick(n); }
+      if (moved) { tick(); onpick(n); }
     });
     c.addEventListener("touchstart", () => { touching = true; }, { passive: true });
     for (const k of ["touchend", "touchcancel"]) c.addEventListener(k, () => { touching = false; wakeTick(); settle(); }, { passive: true });
@@ -348,7 +354,7 @@ function reel(value, decided) {          // decided：登録済みの日は、�
 function form(id) {
   const p = id ? S.people.find(x => x.id === id) : null, f = {}, err = el("p", { class: "err", role: "alert" });
   const field = (k, label, attrs) => { f[k] = el("input", { value: p?.[k] || "", autocomplete: "off", ...attrs }); return el("label", { class: "field" }, el("span", { text: label }), f[k]); };
-  setTimeout(wakeTick, 400); f.birth = reel(p?.birth || firstBirth(), !!p);   // 音の準備は、画面が開き終わってから
+  f.birth = reel(p?.birth || firstBirth(), !!p);
   const save = async e => {
     e.preventDefault();
     const v = normalize(Object.fromEntries(FIELDS.map(k => [k, f[k].value]))), bad = check(v);
