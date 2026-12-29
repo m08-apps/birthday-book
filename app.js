@@ -286,57 +286,61 @@ function reel(value, decided) {          // decided：登録済みの日は、�
   let [y, m, d] = parts(value);
   const band = el("div", { class: "band" });   // 選択中の帯。色は変えない
   const text = el("p", { class: "picked", "aria-live": "polite" });
-  /* copies を2以上にすると、同じ並びをくり返して端をなくす（ループ）。止まったら真ん中の組へ戻す */
+  /* 指で回すのは透明な層（c）、数字を描くのは動かない層（faces）。数字の位置は、回した量だけから決める。
+     iPhoneはスクロールを画面側で先に動かすため、動く層に数字を置いて補正すると、がたついて見える。
+     copies を2以上にすると、同じ並びをくり返して端をなくす（ループ）。止まったら真ん中の組へ戻す */
   const column = (label, from, count, copies, now, onpick) => {
     const c = el("div", { class: "reel", role: "spinbutton", tabindex: 0, "aria-label": `生年月日の${label}` });
-    const rows = Array.from({ length: count * copies }, (_, i) => el("div", { onclick: () => c.to(i, true) }, el("span", {}, el("b"), label)));
-    const valueAt = i => from + i % count, middle = n => (copies >> 1) * count + n - from;
-    let cur = now, at = middle(now), on = null, idle, touching = false;
-    c.append(...rows);
-    const relabel = () => rows.forEach((x, i) => { x.hidden = i >= count * copies; x.firstChild.firstChild.textContent = valueAt(i); });
-    const mark = () => {
-      on?.classList.remove("on"); on = rows[at]; on.classList.add("on");
-      c.setAttribute("aria-valuenow", cur); c.setAttribute("aria-valuetext", cur + label);
-    };
-    c.to = (i, smooth) => c.scrollTo({ top: Math.min(count * copies - 1, Math.max(0, i)) * REEL_H, behavior: smooth && !matchMedia("(prefers-reduced-motion:reduce)").matches ? "smooth" : "instant" });
+    const rows = Array.from({ length: count * copies }, () => el("div"));
+    const faces = Array.from({ length: 11 }, () => el("span", {}, el("b"), label));
+    const last = () => count * copies - 1, valueAt = i => from + i % count, middle = n => (copies >> 1) * count + n - from;
+    let cur = now, at = middle(now), idle, touching = false, frame = 0, until = 0;
+    c.append(...rows); c.box = el("div", { class: "col" }, el("div", { class: "faces", "aria-hidden": "true" }, ...faces), c);
+    const mark = () => { c.setAttribute("aria-valuenow", cur); c.setAttribute("aria-valuetext", cur + label); };
     /* 円筒に見せる：中央から離れた行ほど奥へ倒す。上下にだけ動かし、横の位置と幅は変えない */
-    let bent = [];
-    const bend = () => {
-      const pos = c.scrollTop / REEL_H, mid = Math.round(pos), next = [];
-      const off = pos - mid, held = mid + Math.sign(off) * Math.pow(Math.abs(off) * 2, REEL_HOLD) / 2;   // 目盛りの所で粘り、次へカチッと送る
-      for (let i = Math.max(0, mid - 5); i <= Math.min(count * copies - 1, mid + 5); i++) {
-        const flat = (i - pos) * REEL_H, turn = (i - held) * REEL_H / REEL_R, face = rows[i].firstChild;
-        face.style.visibility = Math.abs(turn) < 1.5 ? "" : "hidden";
-        face.style.transform = `translateY(${(REEL_R * Math.sin(turn) - flat).toFixed(2)}px) scaleY(${Math.max(0, Math.cos(turn)).toFixed(3)})`;
-        next.push(face);
+    const draw = () => {
+      const pos = c.scrollTop / REEL_H, mid = Math.round(pos), off = pos - mid;
+      const held = mid + Math.sign(off) * Math.pow(Math.abs(off) * 2, REEL_HOLD) / 2;   // 目盛りの所で粘り、次へカチッと送る
+      for (let i = mid - 5; i <= mid + 5; i++) {
+        const f = faces[(i % 11 + 11) % 11], turn = (i - held) * REEL_H / REEL_R, seen = i >= 0 && i <= last() && Math.abs(turn) < 1.5;
+        f.style.visibility = seen ? "visible" : "hidden"; if (!seen) continue;
+        const n = String(valueAt(i)); if (f.firstChild.textContent !== n) f.firstChild.textContent = n;
+        f.classList.toggle("on", i === at);
+        f.style.transform = `translateY(${(REEL_R * Math.sin(turn)).toFixed(2)}px) scaleY(${Math.cos(turn).toFixed(3)})`;
       }
-      for (const f of bent) if (!next.includes(f)) f.style.transform = f.style.visibility = "";
-      bent = next;
     };
-    c.home = () => { at = middle(cur); mark(); c.to(at); bend(); };
+    const read = () => {                 // 回した量を読み、数字が変わったら知らせる
+      const i = Math.min(last(), Math.max(0, Math.round(c.scrollTop / REEL_H))), n = valueAt(i);
+      if (i !== at) { const moved = n !== cur; at = i; cur = n; mark(); if (moved) { tick(); onpick(n); } }
+      draw();
+    };
+    const follow = () => {               // 回っている間は、画面の1コマごとに描き直す
+      frame = 0; if (!c.clientHeight) return;   // たたんでいる間は数えない
+      read(); if (touching || performance.now() < until) frame = requestAnimationFrame(follow);
+    };
+    const run = () => { until = performance.now() + 150; if (!frame) frame = requestAnimationFrame(follow); };
+    const settle = () => { clearTimeout(idle); if (copies > 1) idle = setTimeout(() => { if (!touching && c.clientHeight && at !== middle(cur)) c.home(); }, 200); };
+    c.to = (i, smooth) => c.scrollTo({ top: Math.min(last(), Math.max(0, i)) * REEL_H, behavior: smooth && !matchMedia("(prefers-reduced-motion:reduce)").matches ? "smooth" : "instant" });
+    c.home = () => { at = middle(cur); mark(); c.to(at); draw(); };
     c.limit = n => {                     // 日の数を月に合わせる
-      if (n !== count) { count = n; cur = Math.min(cur, n); relabel(); c.home(); }
+      if (n !== count) { count = n; cur = Math.min(cur, n); rows.forEach((x, i) => { x.hidden = i > last(); }); c.home(); }
       return cur;
     };
-    const settle = () => { clearTimeout(idle); if (copies > 1) idle = setTimeout(() => { if (!touching && c.isConnected && at !== middle(cur)) c.home(); }, 200); };
-    c.addEventListener("scroll", () => {
-      if (!c.clientHeight) return;       // たたんでいる間は数えない
-      bend();
-      const i = Math.min(count * copies - 1, Math.max(0, Math.round(c.scrollTop / REEL_H))), n = valueAt(i);
-      settle(); if (i === at) return;
-      at = i; const moved = n !== cur; cur = n; mark();
-      if (moved) { tick(); onpick(n); }
+    c.addEventListener("scroll", () => { run(); settle(); });
+    c.addEventListener("click", e => {   // 見えている行を押すと、その行へ
+      const r = c.getBoundingClientRect(), dy = Math.max(-1, Math.min(1, (e.clientY - r.top - r.height / 2) / REEL_R));
+      c.to(at + Math.round(Math.asin(dy) * REEL_R / REEL_H), true);
     });
-    c.addEventListener("touchstart", () => { touching = true; }, { passive: true });
-    for (const k of ["touchend", "touchcancel"]) c.addEventListener(k, () => { touching = false; wakeTick(); settle(); }, { passive: true });
+    c.addEventListener("touchstart", () => { touching = true; run(); }, { passive: true });
+    for (const k of ["touchend", "touchcancel"]) c.addEventListener(k, () => { touching = false; wakeTick(); run(); settle(); }, { passive: true });
     c.addEventListener("keydown", e => { const step = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10 }[e.key]; if (step) { e.preventDefault(); c.to(at + step); } });
-    relabel(); mark(); return c;
+    mark(); return c;
   };
   const show = () => { d = days.limit(lastDay(y, m)); box.say(""); text.replaceChildren(`${y}年${m}月${d}日`, el("small", { text: validIso(box.value) ? `${wareki(box.value)}・${age(box.value)}歳` : "まだ来ていない日です" })); };
   const years = column("年", 1900, Math.max(Y, y) - 1899, 1, y, n => { y = n; show(); });
   const months = column("月", 1, 12, 41, m, n => { m = n; show(); });
   const days = column("日", 1, 31, 21, d, n => { d = n; show(); });
-  const reels = el("div", { class: "reels" }, band, years, months, days), warn = el("p", { class: "err", role: "alert", hidden: true });
+  const reels = el("div", { class: "reels" }, band, years.box, months.box, days.box), warn = el("p", { class: "err", role: "alert", hidden: true });
   const key = el("button", { type: "button", class: "fix", onclick: () => box.set(!box.done) });
   const box = el("div", { class: "birth" }, el("div", { class: "pickedrow" }, text, key), warn, reels);
   Object.defineProperty(box, "value", { get: () => `${y}-${pad(m)}-${pad(d)}` });
