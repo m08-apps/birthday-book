@@ -110,12 +110,21 @@ h1{font-size:26px}
 /* 生年月日のリール。1行36px・5行分を見せる */
 .birth{border:1px solid #81908A;border-radius:10px;background:#fff;overflow:hidden}
 .birth[aria-invalid]{border:2px solid var(--today)}
-.picked{padding:8px 12px;font-weight:700;color:var(--main);border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.pickedrow{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 12px;border-bottom:1px solid var(--line)}
+.birth.done .pickedrow{border-bottom:0}
+.picked{flex:1;line-height:1.3;min-width:0;font-weight:700;color:var(--main);font-variant-numeric:tabular-nums}
+.picked small{display:block;font-size:14px;line-height:1.3;font-weight:400;color:var(--sub)}
+.birth.done .picked{color:var(--ink)}
+.fix{flex:none;min-width:84px;min-height:44px;padding:0 12px;border-radius:10px;font-weight:700;background:var(--main);color:#fff;display:flex;align-items:center;justify-content:center;gap:4px}
+.birth.done .fix{background:var(--card);color:var(--main);border:1px solid #9DB7AF}
+.fix svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.birth .err{padding:6px 12px 0}
 .reels{position:relative;display:flex;padding:0 8px}
 .reels::before{content:"";position:absolute;left:8px;right:8px;top:72px;height:36px;border-radius:8px;background:var(--main-soft)}
 .reel{position:relative;flex:1;height:180px;padding:72px 0;overflow-y:scroll;scroll-snap-type:y mandatory;overscroll-behavior:contain;scrollbar-width:none;text-align:center;-webkit-mask-image:linear-gradient(transparent,#000 40%,#000 60%,transparent);mask-image:linear-gradient(transparent,#000 40%,#000 60%,transparent)}
 .reel::-webkit-scrollbar{display:none}
 .reel:first-child{flex:1.3}
 .reel div{height:36px;line-height:36px;font-size:18px;scroll-snap-align:center;color:var(--sub);font-variant-numeric:tabular-nums;cursor:pointer;user-select:none;-webkit-user-select:none}
-.reel .on{color:var(--ink);font-weight:700}
+.reel .on{color:var(--ink);font-weight:700;animation:click .12s ease-out}
+@keyframes click{from{transform:scale(1.14)}}
 .reel:focus-visible{outline-offset:-3px;border-radius:8px}
