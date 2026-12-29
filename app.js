@@ -1,5 +1,7 @@
 "use strict";
 /* 誕生日名簿。名簿は暗号化してこの端末の中だけに保存し、外部へは送らない。 */
+/* 公開するたびに、ここと sw.js の版の番号を一緒に上げる。設定画面に出る */
+const APP_VERSION = "19", APP_DATE = "2026/12/29";
 const DB = "birthday-book", PASS_MIN = 4, PASS_SAFE = 12, BACKUP_DAYS = 30, PBKDF2_ROUNDS = 600000;
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, "0");
@@ -477,7 +479,7 @@ function form(id) {
 /* ---- 設定 ---- */
 function settings() {
   const card = (h, p, ...b) => el("section", { class: "set" }, el("h2", { text: h }), el("p", { text: p }), el("div", { class: "acts" }, ...b));
-  return [el("h1", { text: "設定" }), ...notices().filter(n => n.classList.contains("warn")),
+  return [el("div", { class: "head" }, el("h1", { text: "設定" }), el("span", { class: "ver", text: `バージョン ${APP_VERSION}（${APP_DATE}）` })), ...notices().filter(n => n.classList.contains("warn")),
     card("控え", S.lastBackup ? `最後の控え：${S.lastBackup.replaceAll("-", "/")}。パスワードで暗号化したファイルにします。` : "控えはまだありません。パスワードで暗号化したファイルにします。", btn("控えを作る", backup), btn("控えから戻す", restore, "sub")),
     card("Excelの名簿を取り込む", "Excelで「CSV」の形で保存したファイルを読み込みます。1行目に「氏名」「生年月日」などの見出しが必要です。", btn("CSVを選ぶ", importCsv, "sub")),
     el("p", { class: "foot", text: "名簿は暗号化して、この端末の中だけに保存します。外部へは送りません。" }),

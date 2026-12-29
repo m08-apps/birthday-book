@@ -60,6 +60,7 @@ main{flex:1;overflow-y:auto;padding:max(20px,env(safe-area-inset-top)) 16px 24px
 /* 名簿・設定 */
 .head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px}
 .head h1{font-size:26px}
+.ver{font-size:14px;color:var(--sub);white-space:nowrap}
 .btn{min-height:48px;padding:0 18px;border-radius:12px;font-weight:700;background:var(--main);color:#fff}
 .btn.sub{background:var(--card);color:var(--main);border:1px solid #9DB7AF}
 .btn.del{background:none;color:var(--today)}
@@ -183,7 +184,7 @@ main,.sheet{overflow-x:hidden;touch-action:pan-y pinch-zoom}
   .who strong,.set h2{font-size:20px}
   .sec,.num,.note,.set p,.field span,.sheet dt{font-size:17px}
   .sheet dt{width:88px}
-  .who small,.sumhead small,.state,.picked small,.zip p,.weak,.foot,.bad,.err{font-size:16px}
+  .who small,.sumhead small,.state,.picked small,.zip p,.weak,.foot,.ver,.bad,.err{font-size:16px}
   .day span,.kana,.who small.kana{font-size:15px}
   .faces span{font-size:21px}
 }
