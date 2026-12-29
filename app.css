@@ -127,7 +127,7 @@ h1{font-size:26px}
 .reel::-webkit-scrollbar{display:none}
 .reel div{height:36px;scroll-snap-align:center}
 .faces{position:absolute;inset:0;overflow:hidden;pointer-events:none;text-align:center;-webkit-mask-image:linear-gradient(rgba(0,0,0,.45),#000 38%,#000 62%,rgba(0,0,0,.45));mask-image:linear-gradient(rgba(0,0,0,.45),#000 38%,#000 62%,rgba(0,0,0,.45))}
-.faces span{position:absolute;left:0;right:0;top:72px;height:36px;line-height:36px;font-size:19px;font-weight:600;color:var(--sub);white-space:nowrap;will-change:transform}
+.faces span{position:absolute;left:0;right:0;top:72px;height:36px;line-height:36px;font-size:19px;font-weight:600;color:var(--sub);white-space:nowrap;will-change:transform;transition:color .12s}
 .faces b{display:inline-block;width:1.4em;text-align:right;font-weight:inherit;font-variant-numeric:tabular-nums}
 .band+.col b{width:2.7em}
 .faces .on{color:var(--ink)}

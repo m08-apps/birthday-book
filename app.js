@@ -256,7 +256,7 @@ function zipHelper(zip, addr) {          // 郵便番号の欄の下に、結果
   return box;
 }
 /* ---- 生年月日のリール（年・月・日を指で回す） ---- */
-const REEL_HOLD = 4;                     // 目盛りの引っかかり。1で無し、大きいほど強い
+const REEL_HOLD = 1;                     // 目盛りの引っかかり。1で無し、大きいほど強い
 const REEL_H = 36, REEL_R = 90;                       // 1行の高さと、円筒の半径。app.css の .reel と合わせる
 const firstBirth = () => `${Y - 18}-06-01`;   // 初期値：今の年から18年前の6月1日
 /* 1つ動くごとの「カチッ」。音はその場で作り、ファイルも通信も使わない */
@@ -289,18 +289,18 @@ function reel(value, decided) {          // decided：登録済みの日は、�
   /* 指で回すのは透明な層（c）、数字を描くのは動かない層（faces）。数字の位置は、回した量だけから決める。
      iPhoneはスクロールを画面側で先に動かすため、動く層に数字を置いて補正すると、がたついて見える。
      copies を2以上にすると、同じ並びをくり返して端をなくす（ループ）。止まったら真ん中の組へ戻す */
-  const column = (label, from, count, copies, now, onpick) => {
+  const column = (label, from, count, copies, now, onpick, onstop) => {
     const c = el("div", { class: "reel", role: "spinbutton", tabindex: 0, "aria-label": `生年月日の${label}` });
     const rows = Array.from({ length: count * copies }, () => el("div"));
     const faces = Array.from({ length: 11 }, () => el("span", {}, el("b"), label));
     const last = () => count * copies - 1, valueAt = i => from + i % count, middle = n => (copies >> 1) * count + n - from;
-    let cur = now, at = middle(now), idle, touching = false, frame = 0, until = 0;
+    let cur = now, at = middle(now), idle, touching = false, frame = 0, until = 0, unit = REEL_H;   // unit：実際の1行の高さ。画面の倍率によって36pxからわずかにずれる
     c.append(...rows); c.box = el("div", { class: "col" }, el("div", { class: "faces", "aria-hidden": "true" }, ...faces), c);
     const mark = () => { c.setAttribute("aria-valuenow", cur); c.setAttribute("aria-valuetext", cur + label); };
     /* 円筒に見せる：中央から離れた行ほど奥へ倒す。上下にだけ動かし、横の位置と幅は変えない */
     const draw = () => {
-      const pos = c.scrollTop / REEL_H, mid = Math.round(pos), off = pos - mid;
-      const held = mid + Math.sign(off) * Math.pow(Math.abs(off) * 2, REEL_HOLD) / 2;   // 目盛りの所で粘り、次へカチッと送る
+      const pos = c.scrollTop / unit, mid = Math.round(pos), off = pos - mid;
+      const held = mid + Math.sign(off) * Math.pow(Math.abs(off) * 2, REEL_HOLD) / 2;   // REEL_HOLD が1なら、指の動きのとおりに流れる
       for (let i = mid - 5; i <= mid + 5; i++) {
         const f = faces[(i % 11 + 11) % 11], turn = (i - held) * REEL_H / REEL_R, seen = i >= 0 && i <= last() && Math.abs(turn) < 1.5;
         f.style.visibility = seen ? "visible" : "hidden"; if (!seen) continue;
@@ -310,7 +310,7 @@ function reel(value, decided) {          // decided：登録済みの日は、�
       }
     };
     const read = () => {                 // 回した量を読み、数字が変わったら知らせる
-      const i = Math.min(last(), Math.max(0, Math.round(c.scrollTop / REEL_H))), n = valueAt(i);
+      const i = Math.min(last(), Math.max(0, Math.round(c.scrollTop / unit))), n = valueAt(i);
       if (i !== at) { const moved = n !== cur; at = i; cur = n; mark(); if (moved) { tick(); onpick(n); } }
       draw();
     };
@@ -319,9 +319,9 @@ function reel(value, decided) {          // decided：登録済みの日は、�
       read(); if (touching || performance.now() < until) frame = requestAnimationFrame(follow);
     };
     const run = () => { until = performance.now() + 150; if (!frame) frame = requestAnimationFrame(follow); };
-    const settle = () => { clearTimeout(idle); if (copies > 1) idle = setTimeout(() => { if (!touching && c.clientHeight && at !== middle(cur)) c.home(); }, 200); };
-    c.to = (i, smooth) => c.scrollTo({ top: Math.min(last(), Math.max(0, i)) * REEL_H, behavior: smooth && !matchMedia("(prefers-reduced-motion:reduce)").matches ? "smooth" : "instant" });
-    c.home = () => { at = middle(cur); mark(); c.to(at); draw(); };
+    const settle = () => { clearTimeout(idle); idle = setTimeout(() => { if (touching || !c.clientHeight) return; if (copies > 1 && at !== middle(cur)) c.home(); onstop?.(); }, 200); };
+    c.to = (i, smooth) => c.scrollTo({ top: Math.min(last(), Math.max(0, i)) * unit, behavior: smooth && !matchMedia("(prefers-reduced-motion:reduce)").matches ? "smooth" : "instant" });
+    c.home = () => { unit = rows[0].getBoundingClientRect().height || REEL_H; at = middle(cur); mark(); c.to(at); draw(); };
     c.limit = n => {                     // 日の数を月に合わせる
       if (n !== count) { count = n; cur = Math.min(cur, n); rows.forEach((x, i) => { x.hidden = i > last(); }); c.home(); }
       return cur;
@@ -336,21 +336,23 @@ function reel(value, decided) {          // decided：登録済みの日は、�
     c.addEventListener("keydown", e => { const step = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10 }[e.key]; if (step) { e.preventDefault(); c.to(at + step); } });
     mark(); return c;
   };
-  const show = () => { d = days.limit(lastDay(y, m)); box.say(""); text.replaceChildren(`${y}年${m}月${d}日`, el("small", { text: validIso(box.value) ? `${wareki(box.value)}・${age(box.value)}歳` : "まだ来ていない日です" })); };
-  const years = column("年", 1900, Math.max(Y, y) - 1899, 1, y, n => { y = n; show(); });
-  const months = column("月", 1, 12, 41, m, n => { m = n; show(); });
+  const day = () => Math.min(d, lastDay(y, m));   // 2月31日のような日は、月末の日として扱う
+  const fit = () => { d = days.limit(lastDay(y, m)); };   // 日のリールの組み直しは重いので、年・月が止まってから行う
+  const show = () => { box.say(""); text.replaceChildren(`${y}年${m}月${day()}日`, el("small", { text: validIso(box.value) ? `${wareki(box.value)}・${age(box.value)}歳` : "まだ来ていない日です" })); };
+  const years = column("年", 1900, Math.max(Y, y) - 1899, 1, y, n => { y = n; show(); }, fit);
+  const months = column("月", 1, 12, 41, m, n => { m = n; show(); }, fit);
   const days = column("日", 1, 31, 21, d, n => { d = n; show(); });
   const reels = el("div", { class: "reels" }, band, years.box, months.box, days.box), warn = el("p", { class: "err", role: "alert", hidden: true });
   const key = el("button", { type: "button", class: "fix", onclick: () => box.set(!box.done) });
   const box = el("div", { class: "birth" }, el("div", { class: "pickedrow" }, text, key), warn, reels);
-  Object.defineProperty(box, "value", { get: () => `${y}-${pad(m)}-${pad(d)}` });
+  Object.defineProperty(box, "value", { get: () => `${y}-${pad(m)}-${pad(day())}` });
   box.say = t => { warn.textContent = t; warn.hidden = !t; };
   box.set = done => {                    // ✓で確定すると、その日だけの表示にする。「変更」でリールに戻す
     if (done && !validIso(box.value)) return box.say("まだ来ていない日です。今日までの日付に合わせてください。");
     box.done = done; box.say(""); reels.hidden = done; box.classList.toggle("done", done); box.removeAttribute("aria-invalid");
     if (done) key.replaceChildren("変更"); else key.replaceChildren(icon("M5 12.5l5 5 9-11"), "決定");
     key.setAttribute("aria-label", done ? "生年月日を変更" : "この生年月日に決定");
-    if (!done) [years, months, days].forEach(c => c.home());
+    fit(); if (!done) [years, months, days].forEach(c => c.home());
   };
   box.focus = () => key.focus();
   box.start = () => box.set(!!decided);   // 画面に出てから位置を合わせる
