@@ -1,0 +1,398 @@
+"use strict";
+/* 誕生日名簿。名簿は暗号化してこの端末の中だけに保存し、外部へは送らない。 */
+const DB = "birthday-book", PASS_MIN = 12, BACKUP_DAYS = 30, PBKDF2_ROUNDS = 600000;
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2, "0");
+const lastDay = (y, m) => new Date(y, m, 0).getDate();
+const FIELDS = ["name", "kana", "birth", "tel", "mail", "addr", "memo"];
+
+/* ---- 今日の日付（開いたまま日付が変わっても直す） ---- */
+let now, Y, M, D;
+function setToday() { now = new Date(); Y = now.getFullYear(); M = now.getMonth() + 1; D = now.getDate(); }
+setToday();
+const todayIso = () => `${Y}-${pad(M)}-${pad(D)}`;
+
+/* ---- 文字の整形と確認 ---- */
+const clean = (s, max) => String(s ?? "").normalize("NFC").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max);
+const toKana = s => clean(String(s ?? "").normalize("NFKC"), 60).replace(/[\u3041-\u3096]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
+const toHalf = s => String(s ?? "").normalize("NFKC").replace(/[‐‑–—―−ー]/g, "-").trim();
+function toTel(s) {                      // Excelで先頭の0が消えた番号は補う
+  let t = toHalf(s).replace(/\s+/g, "");
+  if (/^[1-9]\d{8,9}$/.test(t)) t = "0" + t;
+  return t;
+}
+const telOk = t => !t || (/^\+?[\d()-]+$/.test(t) && t.replace(/\D/g, "").length >= 9 && t.replace(/\D/g, "").length <= 15);
+const mailOk = m => !m || (m.length <= 254 && /^[^\s@<>"?&,;:]+@[^\s@<>"?&,;:]+\.[^\s@<>"?&,;:]+$/.test(m));
+function validIso(s) {
+  const r = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s); if (!r) return false;
+  const [y, m, d] = r.slice(1).map(Number);
+  return y >= 1900 && m >= 1 && m <= 12 && d >= 1 && d <= lastDay(y, m) && s <= todayIso();
+}
+function toIso(s) {                      // 1980/1/2、1980年1月2日、昭和55年1月2日、S55.1.2 を読む
+  const t = String(s ?? "").normalize("NFKC").replace(/\s/g, "").replace(/元年/, "1年");
+  const r = /^(明治|大正|昭和|平成|令和|[MTSHR])?(\d{1,4})[年\/.-](\d{1,2})[月\/.-](\d{1,2})日?$/i.exec(t);
+  if (!r) return "";
+  const base = { 明治: 1867, 大正: 1911, 昭和: 1925, 平成: 1988, 令和: 2018, M: 1867, T: 1911, S: 1925, H: 1988, R: 2018 };
+  if (!r[1] && r[2].length !== 4) return "";
+  const iso = `${r[1] ? base[r[1].toUpperCase()] + Number(r[2]) : r[2]}-${pad(r[3])}-${pad(r[4])}`;
+  return validIso(iso) ? iso : "";
+}
+function normalize(p) {
+  return { name: clean(p.name, 40), kana: toKana(p.kana), birth: String(p.birth ?? ""), tel: toTel(p.tel), mail: toHalf(p.mail), addr: clean(p.addr, 120), memo: clean(p.memo, 200) };
+}
+function check(p) {                      // 問題があれば [欄の名前, 理由]
+  if (!p.name) return ["name", "氏名を入れてください。"];
+  if (!validIso(p.birth)) return ["birth", "生年月日を、今日までの日付で入れてください。"];
+  if (!telOk(p.tel)) return ["tel", "電話番号は、数字とハイフンで入れてください。"];
+  if (!mailOk(p.mail)) return ["mail", "メールアドレスの形が正しくありません。"];
+  return null;
+}
+
+/* ---- 保存 ---- */
+const blank = () => ({ v: 1, people: [], done: {}, lastBackup: "", changed: false });
+function readState(o) {                  // 保存データ・控えの中身を確かめてから使う
+  if (!o || o.v !== 1 || !Array.isArray(o.people)) return null;
+  const s = blank(), ids = new Set();
+  for (const raw of o.people) {
+    if (!raw || typeof raw.id !== "string" || !/^[\w-]{1,60}$/.test(raw.id) || ids.has(raw.id)) return null;
+    const p = normalize(raw); if (!p.name || !validIso(p.birth)) return null;
+    if (!telOk(p.tel)) p.tel = ""; if (!mailOk(p.mail)) p.mail = "";
+    ids.add(raw.id); s.people.push({ id: raw.id, ...p });
+  }
+  for (const [k, v] of Object.entries(o.done || {})) {
+    const r = /^([\w-]+)_(\d{4})$/.exec(k);
+    if (r && ids.has(r[1]) && /^\d{4}-\d{2}-\d{2}$/.test(v)) s.done[k] = v;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(o.lastBackup || "")) s.lastBackup = o.lastBackup;
+  s.changed = !!o.changed;
+  return s;
+}
+let S = blank(), broken = false, secret = null, queue = Promise.resolve();
+const channel = "BroadcastChannel" in window ? new BroadcastChannel(DB) : null;
+/* 端末内の保存：取り出せない鍵（extractable: false）で AES-GCM 暗号化してから IndexedDB に置く。平文は保存しない */
+const openDb = () => new Promise((ok, ng) => {
+  const q = indexedDB.open(DB, 1);
+  q.onupgradeneeded = () => q.result.createObjectStore("kv"); q.onsuccess = () => ok(q.result); q.onerror = () => ng(q.error); q.onblocked = () => ng(new Error("blocked"));
+});
+async function readDb() {
+  const db = await openDb();
+  try { return await new Promise((ok, ng) => { const s = db.transaction("kv").objectStore("kv"), k = s.get("key"), d = s.get("data"); s.transaction.oncomplete = () => ok({ key: k.result, data: d.result }); s.transaction.onerror = s.transaction.onabort = () => ng(s.transaction.error); }); }
+  finally { db.close(); }
+}
+async function writeDb(key, data) {
+  const db = await openDb();
+  try { await new Promise((ok, ng) => { const x = db.transaction("kv", "readwrite"), s = x.objectStore("kv"); s.put(key, "key"); s.put(data, "data"); x.oncomplete = ok; x.onerror = x.onabort = () => ng(x.error); }); }
+  finally { db.close(); }
+}
+async function load() {
+  broken = false;
+  try {
+    const { key, data } = await readDb();
+    if (!data) { secret = key || null; S = blank(); return; }
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: data.iv }, key, data.body);
+    const s = readState(JSON.parse(new TextDecoder().decode(plain)));
+    if (s) { S = s; secret = key; } else broken = true;
+  } catch { broken = true; }
+}
+async function store() {
+  if (!secret) secret = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  await writeDb(secret, { iv, body: await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret, new TextEncoder().encode(JSON.stringify(S))) });
+  channel?.postMessage("changed");
+}
+function commit(change, mark = true) {   // 順番に保存する。失敗したら、画面の内容も元に戻す
+  const run = async () => {
+    if (broken) { toast("保存データを読めないため、変更できません"); return false; }
+    const before = JSON.stringify(S);
+    change(); if (mark) S.changed = true;
+    try { await store(); return true; }
+    catch { S = JSON.parse(before); render(); toast("保存できませんでした。空き容量を確かめてください"); return false; }
+  };
+  return queue = queue.then(run, run);
+}
+
+/* ---- 誕生日の計算 ---- */
+const parts = b => b.split("-").map(Number);
+const dayIn = (b, y) => { const [, m, d] = parts(b); return Math.min(d, lastDay(y, m)); };   // 2/29生まれは、平年は2/28
+const age = b => { const [y, m] = parts(b); return Y - y - (M < m || (M === m && D < dayIn(b, Y)) ? 1 : 0); };
+const inMonth = (y, m) => S.people.filter(p => { const b = parts(p.birth); return b[1] === m && b[0] < y; })
+  .sort((a, b) => dayIn(a.birth, y) - dayIn(b.birth, y) || byKana(a, b));
+const byKana = (a, b) => (a.kana || a.name).localeCompare(b.kana || b.name, "ja");
+const wareki = b => { const [y, m, d] = parts(b); return new Intl.DateTimeFormat("ja-JP-u-ca-japanese", { era: "long", year: "numeric" }).format(new Date(y, m - 1, d)); };
+const LONG = { 60: "還暦", 70: "古希", 77: "喜寿", 80: "傘寿", 88: "米寿", 90: "卒寿", 99: "白寿" };
+const md = iso => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+
+/* ---- 画面の部品。文字は必ず textContent で入れる ---- */
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, ""); else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  e.append(...kids.filter(k => k != null)); return e;
+}
+const btn = (text, onclick, cls = "") => el("button", { type: "button", class: "btn " + cls, text, onclick });
+function icon(path) {
+  const ns = "http://www.w3.org/2000/svg", s = document.createElementNS(ns, "svg"), p = document.createElementNS(ns, "path");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); p.setAttribute("d", path); s.append(p); return s;
+}
+let tab = "home", view = { y: Y, m: M }, query = "", timer, back;
+
+/* ---- 誕生日（最初の画面） ---- */
+function row(p, y) {
+  const [by, m] = parts(p.birth), d = dayIn(p.birth, y), key = `${p.id}_${y}`, ok = S.done[key], old = y - by;
+  const today = y === Y && m === M && d === D, late = !ok && !today && new Date(y, m - 1, d) < now;
+  const info = el("small", { text: `${old}歳${LONG[old] ? `（${LONG[old]}）` : ""}` });
+  if (ok) info.append(`・${md(ok)} 連絡済`);
+  else if (today) info.append("・", el("span", { class: "late", text: "今日が誕生日" }));
+  else if (late) info.append("・", el("span", { class: "late", text: "過ぎています" }));
+  return el("li", { class: "row" + (ok ? " done" : "") + (today && !ok ? " today" : "") },
+    el("div", { class: "day" }, el("b", { text: d }), el("span", { text: "日月火水木金土"[new Date(y, m - 1, d).getDay()] + "曜" })),
+    el("button", { type: "button", class: "who", onclick: () => detail(p.id) }, p.kana ? el("small", { class: "kana", text: p.kana }) : null, el("strong", { text: p.name }), info),
+    el("label", { class: "check" }, el("input", { type: "checkbox", id: "c" + key, checked: !!ok, "aria-label": `${p.name}さんに連絡済`, onchange: () => toggle(p, key) })));
+}
+async function toggle(p, key) {
+  const before = S.done[key];
+  const put = v => commit(() => { if (v) S.done[key] = v; else delete S.done[key]; });
+  if (!await put(before ? "" : todayIso())) return;
+  render(); $("c" + key)?.focus({ preventScroll: true });
+  toast(before ? `${p.name}さんを未連絡に戻しました` : `${p.name}さんを連絡済にしました`, async () => { await put(before); render(); });
+}
+function notices() {
+  const out = [], standalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+  if (broken) out.push(el("div", { class: "note warn" }, el("p", { text: "保存データを読めませんでした。元のデータは消さずに残しています。「設定」から控えを復元してください。" })));
+  if (/iPhone|iPad/.test(navigator.userAgent) && !standalone)
+    out.push(el("div", { class: "note warn" }, el("p", { text: "名簿を入れる前に、Safariの「共有」から「ホーム画面に追加」をしてください。ここで入れた名簿は、ホーム画面のアプリに引き継がれないことがあります。" })));
+  const days = S.lastBackup ? Math.floor((now - new Date(S.lastBackup + "T00:00")) / 864e5) : Infinity;
+  if (S.people.length && S.changed && days >= BACKUP_DAYS)
+    out.push(el("div", { class: "note" }, el("p", { text: S.lastBackup ? `控えを${days}日間保存していません。` : "名簿の控えがまだありません。iPhoneの故障などで失う前に保存してください。" }), btn("控えを作る", backup, "sub")));
+  return out;
+}
+function home() {
+  const { y, m } = view, all = inMonth(y, m), isDone = p => S.done[`${p.id}_${y}`], rest = all.filter(p => !isDone(p)), fin = all.filter(isDone);
+  const move = n => { const t = new Date(y, m - 1 + n, 1); view = { y: t.getFullYear(), m: t.getMonth() + 1 }; render(); document.querySelectorAll(".arrow")[n > 0 ? 1 : 0].focus(); };
+  const arrow = (n, label, path) => { const b = el("button", { type: "button", class: "arrow", "aria-label": label, onclick: () => move(n) }); b.append(icon(path)); return b; };
+  const out = [el("div", { class: "month" }, el("h1", { text: `${y !== Y ? y + "年" : ""}${m}月の誕生日` }), el("div", { class: "arrows" }, arrow(-1, "前の月", "M15 5l-7 7 7 7"), arrow(1, "次の月", "M9 5l7 7-7 7")))];
+  if (y !== Y || m !== M) out.push(btn("今月に戻る", () => { view = { y: Y, m: M }; render(); }, "sub back"));
+  const tips = notices(), low = tips.filter(n => !n.classList.contains("warn"));   // 控えのお知らせは一覧の下に出す
+  out.push(...tips.filter(n => n.classList.contains("warn")));
+  if (!S.people.length) return [...out, el("div", { class: "empty gap" }, el("p", { text: "名簿がまだありません。" }), btn("1人目を追加", () => form()), btn("Excelの名簿を取り込む", importCsv, "sub"))];
+  if (!all.length) return [...out, el("p", { class: "empty gap", text: "この月に誕生日の人はいません。" }), ...low];
+  const fill = el("i"); fill.style.transform = `scaleX(${fin.length / all.length})`;
+  out.push(el("p", { class: "count" }, "未連絡", el("b", { text: rest.length }), `人（${all.length}人中 ${fin.length}人に連絡済）`), el("div", { class: "bar", "aria-hidden": "true" }, fill));
+  out.push(el("h2", { class: "sec", text: "未連絡" }), rest.length ? el("ul", { class: "list" }, ...rest.map(p => row(p, y))) : el("p", { class: "empty", text: "全員に連絡しました。" }));
+  if (fin.length) out.push(el("h2", { class: "sec", text: "連絡済" }), el("ul", { class: "list" }, ...fin.map(p => row(p, y))));
+  return [...out, ...low];
+}
+
+/* ---- 名簿 ---- */
+const forSearch = s => toKana(s).toLowerCase().replace(/[\s-]/g, "");
+function book() {
+  const box = el("div");
+  const draw = () => {
+    const q = forSearch(query), hit = S.people.filter(p => [p.name, p.kana, p.addr, p.tel, p.mail].some(v => forSearch(v).includes(q))).sort(byKana);
+    box.replaceChildren(el("h2", { class: "sec", text: `${hit.length}人` }), hit.length
+      ? el("ul", { class: "list" }, ...hit.map(p => { const [y, m, d] = parts(p.birth);
+        return el("li", { class: "row" }, el("button", { type: "button", class: "who wide", onclick: () => detail(p.id) }, p.kana ? el("small", { class: "kana", text: p.kana }) : null, el("strong", { text: p.name }), el("small", { text: `${age(p.birth)}歳・${y}年${m}月${d}日` }))); }))
+      : el("p", { class: "empty", text: S.people.length ? "見つかりません。別の言葉で探してください。" : "名簿がまだありません。「追加」から入れてください。" }));
+  };
+  draw();
+  return [el("div", { class: "head" }, el("h1", { text: "名簿" }), btn("追加", () => form())),
+    el("input", { class: "search", type: "search", "aria-label": "名簿を探す", placeholder: "氏名・フリガナ・住所・電話で探す", value: query, oninput: e => { query = e.target.value; draw(); } }), box];
+}
+function detail(id) {
+  const p = S.people.find(x => x.id === id); if (!p) return;
+  const [y, m, d] = parts(p.birth), item = (k, v) => el("div", {}, el("dt", { text: k }), typeof v === "string" ? el("dd", { text: v }) : el("dd", {}, v));
+  open(p.name, p.kana ? el("small", { class: "kana", text: p.kana }) : null, el("h2", { text: p.name }), el("dl", {},
+    item("生年月日", `${y}年（${wareki(p.birth)}）${m}月${d}日`), item("年齢", `${age(p.birth)}歳`),
+    item("電話", p.tel ? el("a", { href: "tel:" + p.tel.replace(/[^\d+]/g, ""), text: p.tel }) : "未入力"),
+    item("メール", p.mail ? el("a", { href: "mailto:" + encodeURIComponent(p.mail).replace("%40", "@"), text: p.mail }) : "未入力"),
+    item("住所", p.addr || "未入力"), item("メモ", p.memo || "なし")),
+    el("div", { class: "acts" }, btn("閉じる", close, "sub"), btn("編集", () => form(id))));
+}
+function form(id) {
+  const p = id ? S.people.find(x => x.id === id) : null, f = {}, err = el("p", { class: "err", role: "alert" });
+  const field = (k, label, attrs) => { f[k] = el("input", { value: p?.[k] || "", autocomplete: "off", ...attrs }); return el("label", { class: "field" }, el("span", { text: label }), f[k]); };
+  const save = async e => {
+    e.preventDefault();
+    const v = normalize(Object.fromEntries(FIELDS.map(k => [k, f[k].value]))), bad = check(v);
+    FIELDS.forEach(k => f[k].removeAttribute("aria-invalid"));
+    if (bad) { err.textContent = bad[1]; f[bad[0]].setAttribute("aria-invalid", "true"); f[bad[0]].focus(); return; }
+    if (!await commit(() => { if (p) Object.assign(S.people.find(x => x.id === id), v); else S.people.push({ id: crypto.randomUUID(), ...v }); })) return;
+    close(); render(); toast("保存しました");
+  };
+  const remove = async () => {
+    const mine = Object.fromEntries(Object.entries(S.done).filter(([k]) => k.startsWith(id + "_"))), copy = { ...p };
+    if (!await commit(() => { S.people = S.people.filter(x => x.id !== id); Object.keys(mine).forEach(k => delete S.done[k]); })) return;
+    close(); render(); toast(`${copy.name}さんを削除しました`, async () => { await commit(() => { S.people.push(copy); Object.assign(S.done, mine); }); render(); });
+  };
+  const title = p ? "名簿を編集" : "名簿に追加";
+  openFixed(title, el("form", { novalidate: true, onsubmit: save }, el("h2", { text: title }),
+    field("name", "氏名（必須）", { maxlength: 40 }), field("kana", "フリガナ", { maxlength: 60, placeholder: "ひらがなで入れてもカタカナになります" }),
+    field("birth", "生年月日（必須）", { type: "date", min: "1900-01-01", max: todayIso() }),
+    field("tel", "電話番号", { type: "tel", maxlength: 20 }), field("mail", "メールアドレス", { type: "email", maxlength: 254, autocapitalize: "none", spellcheck: "false" }),
+    field("addr", "住所", { maxlength: 120 }), field("memo", "メモ", { maxlength: 200 }), err,
+    el("div", { class: "acts" }, btn("キャンセル", close, "sub"), el("button", { class: "btn", text: "保存" })),
+    p ? el("div", { class: "acts" }, btn("この人を削除", remove, "del")) : null));
+}
+
+/* ---- 設定 ---- */
+function settings() {
+  const card = (h, p, ...b) => el("section", { class: "set" }, el("h2", { text: h }), el("p", { text: p }), el("div", { class: "acts" }, ...b));
+  return [el("h1", { text: "設定" }), ...notices().filter(n => n.classList.contains("warn")),
+    card("控え", S.lastBackup ? `最後の控え：${S.lastBackup.replaceAll("-", "/")}。合言葉で暗号化したファイルにします。` : "控えはまだありません。合言葉で暗号化したファイルにします。", btn("控えを作る", backup), btn("控えから戻す", restore, "sub")),
+    card("Excelの名簿を取り込む", "Excelで「CSV」の形で保存したファイルを読み込みます。1行目に「氏名」「生年月日」などの見出しが必要です。", btn("CSVを選ぶ", importCsv, "sub")),
+    el("p", { class: "foot", text: "名簿は暗号化して、この端末の中だけに保存します。外部へは送りません。" })];
+}
+function pick(accept) {
+  return new Promise(done => { const i = el("input", { type: "file", accept, hidden: true, onchange: () => { done(i.files[0] || null); i.remove(); }, oncancel: () => { done(null); i.remove(); } }); document.body.append(i); i.click(); });
+}
+
+/* ---- CSV（Excelで保存した名簿） ---- */
+function parseCsv(text) {
+  const rows = []; let r = [], c = "", q = false; const sep = text.split(/\r?\n/, 1)[0].includes("\t") ? "\t" : ",";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += ch; }
+    else if (ch === '"' && c === "") q = true;
+    else if (ch === sep) { r.push(c); c = ""; }
+    else if (ch === "\n") { r.push(c); rows.push(r); r = []; c = ""; }
+    else if (ch !== "\r") c += ch;
+  }
+  if (c || r.length) { r.push(c); rows.push(r); }
+  return rows;
+}
+const HEADS = { name: ["氏名", "名前", "お名前"], kana: ["フリガナ", "ふりがな", "カナ", "氏名カナ", "氏名フリガナ"], birth: ["生年月日", "誕生日"], tel: ["電話番号", "電話", "携帯", "携帯電話", "携帯番号"], mail: ["メールアドレス", "メール", "email", "e-mail"], addr: ["住所"], memo: ["メモ", "備考"] };
+function readCsv(text) {
+  const rows = parseCsv(text), head = (rows.shift() || []).map(h => h.normalize("NFKC").replace(/\s/g, "").toLowerCase());
+  const at = Object.fromEntries(FIELDS.map(k => [k, head.findIndex(h => HEADS[k].includes(h))]));
+  if (at.name < 0 || at.birth < 0) return { error: "1行目に「氏名」と「生年月日」の見出しがありません。" };
+  const same = p => p.name.replace(/\s/g, "") + p.birth, seen = new Set(S.people.map(same)), add = [], bad = []; let dup = 0;
+  rows.forEach((r, i) => {
+    if (r.every(c => !c.trim())) return;
+    const raw = Object.fromEntries(FIELDS.map(k => [k, at[k] < 0 ? "" : r[at[k]] || ""]));
+    const p = normalize({ ...raw, birth: toIso(raw.birth) }), ng = check(p);
+    if (ng) bad.push(`${i + 2}行目　${p.name || "氏名なし"}：${ng[0] === "birth" ? `生年月日「${clean(raw.birth, 20)}」を読めません` : ng[1]}`);
+    else if (seen.has(same(p))) dup++;
+    else { seen.add(same(p)); add.push(p); }
+  });
+  return { add, dup, bad };
+}
+async function importCsv() {
+  const file = await pick(".csv,.txt,text/csv,text/plain"); if (!file) return;
+  if (file.size > 5e6) return toast("ファイルが大きすぎます（5MBまで）");
+  const buf = await file.arrayBuffer(); let text;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch { text = new TextDecoder("shift_jis").decode(buf); }
+  const r = readCsv(text);
+  if (r.error) return open("取り込めません", el("h2", { text: "取り込めません" }), el("p", { class: "body", text: r.error }), el("div", { class: "acts" }, btn("閉じる", close, "sub")));
+  const go = async () => {
+    if (!await commit(() => r.add.forEach(p => S.people.push({ id: crypto.randomUUID(), ...p })))) return;
+    render();
+    open("取り込みました", el("h2", { text: `${r.add.length}人を取り込みました` }), el("p", { class: "body", text: "元のCSVファイルは暗号化されていません。iPhone・パソコン・OneDriveなどに残ったCSVは、確認が済んだら削除してください。" }), el("div", { class: "acts" }, btn("閉じる", close)));
+  };
+  open("取り込みの確認", el("h2", { text: `${r.add.length}人を取り込みます` }),
+    r.add.length ? el("p", { class: "body", text: "先頭：" + r.add.slice(0, 3).map(p => `${p.name}（${p.birth.replaceAll("-", "/")}）`).join("、") }) : null,
+    r.dup ? el("p", { class: "body", text: `氏名と生年月日が同じ${r.dup}人は、取り込みません。` }) : null,
+    r.bad.length ? el("p", { class: "err", text: `読めない行が${r.bad.length}行あり、取り込みません。` }) : null,
+    r.bad.length ? el("ul", { class: "bad" }, ...r.bad.slice(0, 50).map(t => el("li", { text: t }))) : null,
+    el("div", { class: "acts" }, btn("やめる", close, "sub"), r.add.length ? btn("取り込む", go) : null));
+}
+
+/* ---- 控え（AES-GCM で暗号化。鍵は合言葉から PBKDF2 で作る） ---- */
+const b64 = u => { let s = ""; u.forEach(c => s += String.fromCharCode(c)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function keyFrom(pass, salt, use) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass.normalize("NFKC")), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: PBKDF2_ROUNDS }, base, { name: "AES-GCM", length: 256 }, false, [use]);
+}
+async function seal(pass, obj) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await keyFrom(pass, salt, "encrypt"), new TextEncoder().encode(JSON.stringify(obj)));
+  return JSON.stringify({ app: "birthday-book", v: 1, salt: b64(salt), iv: b64(iv), data: b64(new Uint8Array(data)) });
+}
+async function unseal(pass, text) {
+  const o = JSON.parse(text);
+  const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(o.iv) }, await keyFrom(pass, unb64(o.salt), "decrypt"), unb64(o.data));
+  return JSON.parse(new TextDecoder().decode(data));
+}
+const passField = (label, mode) => { const i = el("input", { type: "password", autocomplete: mode }); return [i, el("label", { class: "field" }, el("span", { text: label }), i)]; };
+function backup() {
+  if (!S.people.length) return toast("名簿がまだありません");
+  const [a, fa] = passField("合言葉（12文字以上）", "new-password"), [b, fb] = passField("合言葉をもう一度", "new-password"), err = el("p", { class: "err", role: "alert" }), ok = el("button", { class: "btn", text: "控えを作る" });
+  const make = async e => {
+    e.preventDefault();
+    if (a.value.length < PASS_MIN) { err.textContent = "合言葉は12文字以上にしてください。"; a.focus(); return; }
+    if (a.value !== b.value) { err.textContent = "2つの合言葉が違います。"; b.focus(); return; }
+    ok.disabled = true; ok.textContent = "作成中…";
+    try {
+      const file = new File([await seal(a.value, { v: 1, people: S.people, done: S.done })], `誕生日名簿の控え_${todayIso().replaceAll("-", "")}.txt`, { type: "text/plain" });
+      ready(file, S.people.length);
+    } catch { err.textContent = "控えを作れませんでした。"; ok.disabled = false; ok.textContent = "控えを作る"; }
+  };
+  openFixed("控えを作る", el("form", { novalidate: true, onsubmit: make }, el("h2", { text: "控えを作る" }), el("p", { class: "body", text: "合言葉を忘れると、控えは開けません。忘れない場所に書き留めてください。" }), fa, fb, err, el("div", { class: "acts" }, btn("キャンセル", close, "sub"), ok)));
+}
+function ready(file, n) {                // iPhoneでは共有画面から「ファイル」に保存する
+  const finish = async () => { await commit(() => { S.lastBackup = todayIso(); S.changed = false; }, false); close(); render(); toast("控えを保存しました"); };
+  const save = async () => {
+    if (navigator.canShare?.({ files: [file] }) && /iPhone|iPad|Android/.test(navigator.userAgent)) {
+      try { await navigator.share({ files: [file] }); await finish(); } catch (e) { if (e.name !== "AbortError") toast("保存できませんでした"); }
+    } else {
+      const url = URL.createObjectURL(file), a = el("a", { href: url, download: file.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000); finish();
+    }
+  };
+  openFixed("控えができました", el("h2", { text: "控えができました" }), el("p", { class: "body", text: `${n}人分です。続けて、保存先を選んでください。` }), el("div", { class: "acts" }, btn("やめる", close, "sub"), btn("保存先を選ぶ", save)));
+}
+async function restore() {
+  const file = await pick(".txt,.json,text/plain"); if (!file) return;
+  if (file.size > 2e7) return toast("控えのファイルではありません");
+  const text = await file.text(); let head; try { head = JSON.parse(text); } catch { /* 下で知らせる */ }
+  if (head?.app !== "birthday-book") return toast("控えのファイルではありません");
+  const [a, fa] = passField("合言葉", "current-password"), err = el("p", { class: "err", role: "alert" }), ok = el("button", { class: "btn", text: "開く" });
+  const go = async e => {
+    e.preventDefault(); ok.disabled = true; ok.textContent = "確認中…"; err.textContent = "";
+    let s = null; try { s = readState(await unseal(a.value, text)); } catch { /* 合言葉違い・破損 */ }
+    if (!s) { err.textContent = "開けません。合言葉が違うか、ファイルが壊れています。"; ok.disabled = false; ok.textContent = "開く"; a.focus(); return; }
+    const put = async () => { const was = broken; broken = false; if (await commit(() => { S = s; S.lastBackup = todayIso(); S.changed = false; }, false)) { close(); render(); toast(`${s.people.length}人の名簿に戻しました`); } else broken = was; };
+    openFixed("控えから戻す", el("h2", { text: `控えの${s.people.length}人に置きかえます` }), el("p", { class: "body", text: `今の名簿（${S.people.length}人）と連絡済の記録は消えます。元に戻せません。` }), el("div", { class: "acts" }, btn("やめる", close, "sub"), btn("置きかえる", put)));
+  };
+  openFixed("控えから戻す", el("form", { novalidate: true, onsubmit: go }, el("h2", { text: "控えから戻す" }), fa, err, el("div", { class: "acts" }, btn("キャンセル", close, "sub"), ok)));
+}
+
+/* ---- 画面の土台 ---- */
+function render() {
+  const main = $("main"), same = main.dataset.tab === tab, top = main.scrollTop;
+  main.replaceChildren(...({ home, book, set: settings })[tab]());
+  main.dataset.tab = tab; main.scrollTop = same ? top : 0;
+  document.querySelectorAll("nav button").forEach(b => b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
+  const n = inMonth(Y, M).filter(p => !S.done[`${p.id}_${Y}`]).length;
+  $("badge").textContent = n; $("badge").hidden = !n; $("badge").setAttribute("aria-label", `未連絡${n}人`);
+}
+function toast(text, undo) {
+  clearTimeout(timer);
+  const t = el("div", { class: "toast" }, el("span", { text }));
+  if (undo) t.append(el("button", { type: "button", text: "元に戻す", onclick: () => { $("msg").replaceChildren(); undo(); } }));
+  $("msg").replaceChildren(t); timer = setTimeout(() => $("msg").replaceChildren(), 5000);
+}
+function sheet(label, tapClose, kids) {
+  if (!$("over").firstChild) back = document.activeElement;
+  const s = el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": label, tabindex: "-1" }, ...kids);
+  $("over").replaceChildren(el("div", { class: "shade", onclick: () => { if (tapClose) close(); } }), s);
+  $("main").inert = $("nav").inert = true; $("msg").replaceChildren(); s.focus({ preventScroll: true });
+}
+const open = (label, ...kids) => sheet(label, true, kids);        // 外側を押すと閉じる
+const openFixed = (label, ...kids) => sheet(label, false, kids);  // 入力中は外側を押しても閉じない
+function close() { $("over").replaceChildren(); $("main").inert = $("nav").inert = false; if (back?.isConnected) back.focus({ preventScroll: true }); }
+
+$("nav").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { if (b.dataset.tab === "home") view = { y: Y, m: M }; tab = b.dataset.tab; render(); } });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("over").firstChild) close(); });
+document.addEventListener("visibilitychange", () => {
+  $("cover").hidden = !document.hidden;   // アプリの切り替え画面に名簿を写さない
+  if (document.hidden) return;
+  const old = todayIso(); setToday();
+  if (old !== todayIso() && !$("over").firstChild) { view = { y: Y, m: M }; render(); }
+});
+if (channel) channel.onmessage = () => { queue = queue.then(load).then(() => { if (!$("over").firstChild) render(); }); };
+load().then(render);
+navigator.storage?.persist?.().catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
