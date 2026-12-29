@@ -145,7 +145,24 @@ function icon(path) {
 }
 let tab = "home", view = { y: Y, m: M }, query = "", timer, back;
 
-/* ---- 誕生日（最初の画面） ---- */
+/* ---- ホーム（最初の画面）：今月と先の2か月の人数。押すと、その月の誕生日タブを開く ---- */
+const nobody = () => el("div", { class: "empty gap" }, el("p", { text: "名簿がまだありません。" }), btn("1人目を追加", () => form()), btn("Excelの名簿を取り込む", importCsv, "sub"));
+function home() {
+  const tips = notices(), isWarn = n => n.classList.contains("warn"), out = [el("h1", { text: "ホーム" }), ...tips.filter(isWarn)];
+  if (!S.people.length) return [...out, nobody()];
+  const num = (label, n) => el("span", { class: "num" }, label, el("b", { text: n }), "人");
+  const card = i => {
+    const t = new Date(Y, M - 1 + i, 1), y = t.getFullYear(), m = t.getMonth() + 1, all = inMonth(y, m).length, fin = inMonth(y, m).filter(p => S.done[`${p.id}_${y}`]).length;
+    const fill = el("i"); fill.style.transform = `scaleX(${all ? fin / all : 0})`;
+    const state = !all ? "" : fin === all ? "全員に連絡済" : `未連絡 ${all - fin}人`;
+    return el("button", { type: "button", class: "sum", onclick: () => { view = { y, m }; tab = "birth"; render(); } },
+      el("span", { class: "sumhead" }, el("strong", { text: `${y !== Y ? y + "年" : ""}${m}月` }), el("small", { text: ["今月", "来月", "再来月"][i] }), el("span", { class: "state" + (all && fin < all && !i ? " late" : ""), text: state }), icon("M9 5l7 7-7 7")),
+      el("span", { class: "nums" }, num("誕生日", all), num("連絡済", fin)), el("span", { class: "bar", "aria-hidden": "true" }, fill));
+  };
+  return [...out, ...[0, 1, 2].map(card), ...tips.filter(n => !isWarn(n))];
+}
+
+/* ---- 誕生日（月ごとの一覧） ---- */
 function row(p, y) {
   const [by, m] = parts(p.birth), d = dayIn(p.birth, y), key = `${p.id}_${y}`, ok = S.done[key], old = y - by;
   const today = y === Y && m === M && d === D, late = !ok && !today && new Date(y, m - 1, d) < now;
@@ -175,7 +192,7 @@ function notices() {
     out.push(el("div", { class: "note" }, el("p", { text: S.lastBackup ? `控えを${days}日間保存していません。` : "名簿の控えがまだありません。iPhoneの故障などで失う前に保存してください。" }), btn("控えを作る", backup, "sub")));
   return out;
 }
-function home() {
+function birthdays() {
   const { y, m } = view, all = inMonth(y, m), isDone = p => S.done[`${p.id}_${y}`], rest = all.filter(p => !isDone(p)), fin = all.filter(isDone);
   const move = n => { const t = new Date(y, m - 1 + n, 1); view = { y: t.getFullYear(), m: t.getMonth() + 1 }; render(); document.querySelectorAll(".arrow")[n > 0 ? 1 : 0].focus(); };
   const arrow = (n, label, path) => { const b = el("button", { type: "button", class: "arrow", "aria-label": label, onclick: () => move(n) }); b.append(icon(path)); return b; };
@@ -183,7 +200,7 @@ function home() {
   if (y !== Y || m !== M) out.push(btn("今月に戻る", () => { view = { y: Y, m: M }; render(); }, "sub back"));
   const tips = notices(), low = tips.filter(n => !n.classList.contains("warn"));   // 控えのお知らせは一覧の下に出す
   out.push(...tips.filter(n => n.classList.contains("warn")));
-  if (!S.people.length) return [...out, el("div", { class: "empty gap" }, el("p", { text: "名簿がまだありません。" }), btn("1人目を追加", () => form()), btn("Excelの名簿を取り込む", importCsv, "sub"))];
+  if (!S.people.length) return [...out, nobody()];
   if (!all.length) return [...out, el("p", { class: "empty gap", text: "この月に誕生日の人はいません。" }), ...low];
   const fill = el("i"); fill.style.transform = `scaleX(${fin.length / all.length})`;
   out.push(el("p", { class: "count" }, "未連絡", el("b", { text: rest.length }), `人（${all.length}人中 ${fin.length}人に連絡済）`), el("div", { class: "bar", "aria-hidden": "true" }, fill));
@@ -567,7 +584,7 @@ async function restore() {
 /* ---- 画面の土台 ---- */
 function render() {
   const main = $("main"), same = main.dataset.tab === tab, top = main.scrollTop;
-  main.replaceChildren(...({ home, book, set: settings })[tab]());
+  main.replaceChildren(...({ home, birth: birthdays, book, set: settings })[tab]());
   main.dataset.tab = tab; main.scrollTop = same ? top : 0;
   document.querySelectorAll("nav button").forEach(b => b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
   const n = inMonth(Y, M).filter(p => !S.done[`${p.id}_${Y}`]).length;
@@ -589,7 +606,7 @@ const open = (label, ...kids) => sheet(label, true, kids);        // 外側を�
 const openFixed = (label, ...kids) => sheet(label, false, kids);  // 入力中は外側を押しても閉じない
 function close() { $("over").replaceChildren(); $("main").inert = $("nav").inert = false; if (back?.isConnected) back.focus({ preventScroll: true }); }
 
-$("nav").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { if (b.dataset.tab === "home") view = { y: Y, m: M }; tab = b.dataset.tab; render(); } });
+$("nav").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { if (b.dataset.tab === "birth") view = { y: Y, m: M }; tab = b.dataset.tab; render(); } });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && $("over").firstChild) close(); });
 document.addEventListener("visibilitychange", () => {
   $("cover").hidden = !document.hidden;   // アプリの切り替え画面に名簿を写さない

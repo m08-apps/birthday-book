@@ -44,6 +44,19 @@ main{flex:1;overflow-y:auto;padding:max(20px,env(safe-area-inset-top)) 16px 24px
 .check input:checked::after{transform:translateY(-2px) rotate(45deg) scale(1)}
 .empty{background:var(--card);border:1px dashed #A9B5B0;border-radius:14px;padding:24px 16px;text-align:center;color:var(--sub)}
 
+/* ホーム：月ごとの人数 */
+.sum{display:block;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px 16px;margin-top:14px}
+.sumhead{display:flex;align-items:center;gap:8px}
+.sumhead strong{font-size:20px}
+.sumhead small{font-size:14px;color:var(--sub)}
+.state{margin-left:auto;font-size:14px;color:var(--sub)}
+.state.late{color:var(--today);font-weight:700}
+.sumhead svg{width:20px;height:20px;flex:none;fill:none;stroke:var(--sub);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.nums{display:flex;margin:8px 0 10px}
+.num{flex:1;display:flex;align-items:baseline;gap:6px;font-size:15px;color:var(--sub)}
+.num b{font-size:34px;line-height:1.1;color:var(--ink);font-variant-numeric:tabular-nums}
+.sum .bar{display:block}
+
 /* 名簿・設定 */
 .head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px}
 .head h1{font-size:26px}
