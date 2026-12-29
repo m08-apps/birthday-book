@@ -4,7 +4,7 @@ const DB = "birthday-book", PASS_MIN = 12, BACKUP_DAYS = 30, PBKDF2_ROUNDS = 600
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, "0");
 const lastDay = (y, m) => new Date(y, m, 0).getDate();
-const FIELDS = ["name", "kana", "birth", "tel", "mail", "addr", "memo"];
+const FIELDS = ["name", "kana", "birth", "tel", "mail", "zip", "addr", "memo"];
 
 /* ---- 今日の日付（開いたまま日付が変わっても直す） ---- */
 let now, Y, M, D;
@@ -21,6 +21,11 @@ function toTel(s) {                      // Excelで先頭の0が消えた番号
   if (/^[1-9]\d{8,9}$/.test(t)) t = "0" + t;
   return t;
 }
+const toZip = s => {                     // 7桁そろっていれば 123-4567 の形にする
+  const t = toHalf(s).replace(/〒|\s/g, ""), r = /^(\d{3})-?(\d{4})$/.exec(t);
+  return r ? `${r[1]}-${r[2]}` : t.slice(0, 20);
+};
+const zipOk = z => !z || /^\d{3}-\d{4}$/.test(z);
 const telOk = t => !t || (/^\+?[\d()-]+$/.test(t) && t.replace(/\D/g, "").length >= 9 && t.replace(/\D/g, "").length <= 15);
 const mailOk = m => !m || (m.length <= 254 && /^[^\s@<>"?&,;:]+@[^\s@<>"?&,;:]+\.[^\s@<>"?&,;:]+$/.test(m));
 function validIso(s) {
@@ -38,13 +43,14 @@ function toIso(s) {                      // 1980/1/2、1980年1月2日、昭和5
   return validIso(iso) ? iso : "";
 }
 function normalize(p) {
-  return { name: clean(p.name, 40), kana: toKana(p.kana), birth: String(p.birth ?? ""), tel: toTel(p.tel), mail: toHalf(p.mail), addr: clean(p.addr, 120), memo: clean(p.memo, 200) };
+  return { name: clean(p.name, 40), kana: toKana(p.kana), birth: String(p.birth ?? ""), tel: toTel(p.tel), mail: toHalf(p.mail), zip: toZip(p.zip), addr: clean(p.addr, 120), memo: clean(p.memo, 200) };
 }
 function check(p) {                      // 問題があれば [欄の名前, 理由]
   if (!p.name) return ["name", "氏名を入れてください。"];
   if (!validIso(p.birth)) return ["birth", "生年月日を、今日までの日付で入れてください。"];
   if (!telOk(p.tel)) return ["tel", "電話番号は、数字とハイフンで入れてください。"];
   if (!mailOk(p.mail)) return ["mail", "メールアドレスの形が正しくありません。"];
+  if (!zipOk(p.zip)) return ["zip", "郵便番号は、7桁の数字で入れてください。"];
   return null;
 }
 
@@ -56,7 +62,7 @@ function readState(o) {                  // 保存データ・控えの中身を
   for (const raw of o.people) {
     if (!raw || typeof raw.id !== "string" || !/^[\w-]{1,60}$/.test(raw.id) || ids.has(raw.id)) return null;
     const p = normalize(raw); if (!p.name || !validIso(p.birth)) return null;
-    if (!telOk(p.tel)) p.tel = ""; if (!mailOk(p.mail)) p.mail = "";
+    if (!telOk(p.tel)) p.tel = ""; if (!mailOk(p.mail)) p.mail = ""; if (!zipOk(p.zip)) p.zip = "";
     ids.add(raw.id); s.people.push({ id: raw.id, ...p });
   }
   for (const [k, v] of Object.entries(o.done || {})) {
@@ -191,7 +197,7 @@ const forSearch = s => toKana(s).toLowerCase().replace(/[\s-]/g, "");
 function book() {
   const box = el("div");
   const draw = () => {
-    const q = forSearch(query), hit = S.people.filter(p => [p.name, p.kana, p.addr, p.tel, p.mail].some(v => forSearch(v).includes(q))).sort(byKana);
+    const q = forSearch(query), hit = S.people.filter(p => [p.name, p.kana, p.zip, p.addr, p.tel, p.mail].some(v => forSearch(v).includes(q))).sort(byKana);
     box.replaceChildren(el("h2", { class: "sec", text: `${hit.length}人` }), hit.length
       ? el("ul", { class: "list" }, ...hit.map(p => { const [y, m, d] = parts(p.birth);
         return el("li", { class: "row" }, el("button", { type: "button", class: "who wide", onclick: () => detail(p.id) }, p.kana ? el("small", { class: "kana", text: p.kana }) : null, el("strong", { text: p.name }), el("small", { text: `${age(p.birth)}歳・${y}年${m}月${d}日` }))); }))
@@ -208,8 +214,46 @@ function detail(id) {
     item("生年月日", `${y}年（${wareki(p.birth)}）${m}月${d}日`), item("年齢", `${age(p.birth)}歳`),
     item("電話", p.tel ? el("a", { href: "tel:" + p.tel.replace(/[^\d+]/g, ""), text: p.tel }) : "未入力"),
     item("メール", p.mail ? el("a", { href: "mailto:" + encodeURIComponent(p.mail).replace("%40", "@"), text: p.mail }) : "未入力"),
-    item("住所", p.addr || "未入力"), item("メモ", p.memo || "なし")),
+    item("住所", [p.zip && "〒" + p.zip, p.addr].filter(Boolean).join(" ") || "未入力"), item("メモ", p.memo || "なし")),
     el("div", { class: "acts" }, btn("閉じる", close, "sub"), btn("編集", () => form(id))));
+}
+/* ---- 郵便番号から住所（データはアプリに内蔵。調べるときも外へは送らない） ---- */
+let zipReady;
+function loadZip() {                     // 入力画面を開いたときに、内蔵のデータを一度だけ読む
+  return zipReady ??= new Promise((ok, ng) => {
+    const s = el("script", { src: "zip.js", onload: () => { s.remove(); const z = self.ZIP_DATA; if (z) ok({ cities: z.cities.split("\n"), rows: z.rows.split("\n") }); else ng(new Error("zip")); }, onerror: () => { s.remove(); ng(new Error("zip")); } });
+    document.head.append(s);
+  }).catch(e => { zipReady = undefined; throw e; });
+}
+async function findZip(zip) {            // "638-0041" → ["奈良県吉野郡下市町…"]
+  const { cities, rows } = await loadZip(), head = zip.slice(0, 3) + "|", low = zip.slice(4), out = [];
+  for (const line of rows) {
+    if (!line.startsWith(head)) continue;
+    const [, c, list] = line.split("|");
+    for (const t of list.split(",")) if (t.startsWith(low)) out.push(cities[c] + t.slice(4));
+  }
+  return [...new Set(out)];
+}
+function zipHelper(zip, addr) {          // 郵便番号の欄の下に、結果や候補を出す
+  const box = el("div", { class: "zip", role: "status" }); let filled = "", asked = toZip(zip.value);
+  const say = (text, ...kids) => box.replaceChildren(el("p", { text }), ...kids);
+  const put = a => { addr.value = filled = a; say("住所を入れました。番地・建物名を続けて入れてください。"); };
+  const choose = list => el("div", { class: "picks" }, ...list.map(a => el("button", { type: "button", text: a, onclick: () => { put(a); addr.focus(); } })));
+  const look = async () => {
+    const z = toZip(zip.value); if (z === asked) return;
+    asked = z; box.replaceChildren();
+    if (filled && addr.value === filled) addr.value = filled = "";   // 前の番号で自動入力した住所を残さない
+    if (!z || !zipOk(z)) return;
+    let list; try { list = await findZip(z); } catch { if (asked === z) { asked = ""; say("住所のデータを読めませんでした。住所を直接入れてください。"); } return; }
+    if (asked !== z) return;             // 調べている間に番号が変わった
+    if (!list.length) return say("この番号の住所は見つかりません。番号を確かめるか、住所を直接入れてください。");
+    const free = !addr.value.trim() || addr.value === filled;   // 手で入れた住所は、勝手に上書きしない
+    if (list.length === 1 && free) return put(list[0]);
+    if (list.length === 1 && addr.value.startsWith(list[0])) return;
+    say(free ? `${list.length}件あります。住所を選んでください。` : "入力済みの住所は変えていません。置きかえるときは押してください。", choose(list));
+  };
+  zip.addEventListener("input", look); loadZip().catch(() => {});
+  return box;
 }
 function form(id) {
   const p = id ? S.people.find(x => x.id === id) : null, f = {}, err = el("p", { class: "err", role: "alert" });
@@ -228,11 +272,12 @@ function form(id) {
     close(); render(); toast(`${copy.name}さんを削除しました`, async () => { await commit(() => { S.people.push(copy); Object.assign(S.done, mine); }); render(); });
   };
   const title = p ? "名簿を編集" : "名簿に追加";
+  const zipField = field("zip", "郵便番号", { inputmode: "numeric", maxlength: 10, placeholder: "7桁を入れると住所が入ります" }), addrField = field("addr", "住所", { maxlength: 120 });
   openFixed(title, el("form", { novalidate: true, onsubmit: save }, el("h2", { text: title }),
     field("name", "氏名（必須）", { maxlength: 40 }), field("kana", "フリガナ", { maxlength: 60, placeholder: "ひらがなで入れてもカタカナになります" }),
     field("birth", "生年月日（必須）", { type: "date", min: "1900-01-01", max: todayIso() }),
     field("tel", "電話番号", { type: "tel", maxlength: 20 }), field("mail", "メールアドレス", { type: "email", maxlength: 254, autocapitalize: "none", spellcheck: "false" }),
-    field("addr", "住所", { maxlength: 120 }), field("memo", "メモ", { maxlength: 200 }), err,
+    zipField, zipHelper(f.zip, f.addr), addrField, field("memo", "メモ", { maxlength: 200 }), err,
     el("div", { class: "acts" }, btn("キャンセル", close, "sub"), el("button", { class: "btn", text: "保存" })),
     p ? el("div", { class: "acts" }, btn("この人を削除", remove, "del")) : null));
 }
@@ -243,7 +288,8 @@ function settings() {
   return [el("h1", { text: "設定" }), ...notices().filter(n => n.classList.contains("warn")),
     card("控え", S.lastBackup ? `最後の控え：${S.lastBackup.replaceAll("-", "/")}。合言葉で暗号化したファイルにします。` : "控えはまだありません。合言葉で暗号化したファイルにします。", btn("控えを作る", backup), btn("控えから戻す", restore, "sub")),
     card("Excelの名簿を取り込む", "Excelで「CSV」の形で保存したファイルを読み込みます。1行目に「氏名」「生年月日」などの見出しが必要です。", btn("CSVを選ぶ", importCsv, "sub")),
-    el("p", { class: "foot", text: "名簿は暗号化して、この端末の中だけに保存します。外部へは送りません。" })];
+    el("p", { class: "foot", text: "名簿は暗号化して、この端末の中だけに保存します。外部へは送りません。" }),
+    el("p", { class: "foot", text: "郵便番号の住所は、日本郵便株式会社の郵便番号データ（2026年12月28日更新）をアプリに内蔵したものです。" })];
 }
 function pick(accept) {
   return new Promise(done => { const i = el("input", { type: "file", accept, hidden: true, onchange: () => { done(i.files[0] || null); i.remove(); }, oncancel: () => { done(null); i.remove(); } }); document.body.append(i); i.click(); });
@@ -263,7 +309,7 @@ function parseCsv(text) {
   if (c || r.length) { r.push(c); rows.push(r); }
   return rows;
 }
-const HEADS = { name: ["氏名", "名前", "お名前"], kana: ["フリガナ", "ふりがな", "カナ", "氏名カナ", "氏名フリガナ"], birth: ["生年月日", "誕生日"], tel: ["電話番号", "電話", "携帯", "携帯電話", "携帯番号"], mail: ["メールアドレス", "メール", "email", "e-mail"], addr: ["住所"], memo: ["メモ", "備考"] };
+const HEADS = { name: ["氏名", "名前", "お名前"], kana: ["フリガナ", "ふりがな", "カナ", "氏名カナ", "氏名フリガナ"], birth: ["生年月日", "誕生日"], tel: ["電話番号", "電話", "携帯", "携帯電話", "携帯番号"], mail: ["メールアドレス", "メール", "email", "e-mail"], zip: ["郵便番号", "郵便", "〒"], addr: ["住所"], memo: ["メモ", "備考"] };
 function readCsv(text) {
   const rows = parseCsv(text), head = (rows.shift() || []).map(h => h.normalize("NFKC").replace(/\s/g, "").toLowerCase());
   const at = Object.fromEntries(FIELDS.map(k => [k, head.findIndex(h => HEADS[k].includes(h))]));
@@ -272,7 +318,7 @@ function readCsv(text) {
   rows.forEach((r, i) => {
     if (r.every(c => !c.trim())) return;
     const raw = Object.fromEntries(FIELDS.map(k => [k, at[k] < 0 ? "" : r[at[k]] || ""]));
-    const p = normalize({ ...raw, birth: toIso(raw.birth) }), ng = check(p);
+    const p = normalize({ ...raw, birth: toIso(raw.birth), zip: raw.zip.trim().replace(/^\d{5,6}$/, z => z.padStart(7, "0")) }), ng = check(p);
     if (ng) bad.push(`${i + 2}行目　${p.name || "氏名なし"}：${ng[0] === "birth" ? `生年月日「${clean(raw.birth, 20)}」を読めません` : ng[1]}`);
     else if (seen.has(same(p))) dup++;
     else { seen.add(same(p)); add.push(p); }

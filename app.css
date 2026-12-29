@@ -101,3 +101,9 @@ h1{font-size:26px}
 @media (min-width:480px){body{background:var(--stage)}.phone{max-width:480px;margin:0 auto}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 #cover{position:absolute;inset:0;z-index:20;background:var(--bg)}
+
+/* 郵便番号の結果・候補 */
+.zip p{font-size:14px;color:var(--sub);margin-top:6px}
+.picks{margin-top:6px;max-height:220px;overflow-y:auto;border:1px solid #9DB7AF;border-radius:10px;overscroll-behavior:contain}
+.picks button{display:block;width:100%;min-height:48px;padding:10px 12px;text-align:left;color:var(--main);font-weight:700;border-top:1px solid var(--line)}
+.picks button:first-child{border-top:0}
