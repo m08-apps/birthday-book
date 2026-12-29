@@ -145,7 +145,7 @@ function icon(path) {
 }
 let tab = "home", view = { y: Y, m: M }, query = "", timer, back;
 
-/* ---- ホーム（最初の画面）：今月と先の2か月の人数。押すと、その月の誕生日タブを開く ---- */
+/* ---- ホーム（最初の画面）：先月から再来月までの4か月の人数。押すと、その月の誕生日タブを開く ---- */
 const nobody = () => el("div", { class: "empty gap" }, el("p", { text: "名簿がまだありません。" }), btn("1人目を追加", () => form()), btn("Excelの名簿を取り込む", importCsv, "sub"));
 function home() {
   const tips = notices(), isWarn = n => n.classList.contains("warn"), out = [el("h1", { text: "ホーム" }), ...tips.filter(isWarn)];
@@ -156,10 +156,10 @@ function home() {
     const fill = el("i"); fill.style.transform = `scaleX(${all ? fin / all : 0})`;
     const state = !all ? "" : fin === all ? "全員に連絡済" : `未連絡 ${all - fin}人`;
     return el("button", { type: "button", class: "sum", onclick: () => { view = { y, m }; tab = "birth"; render(); } },
-      el("span", { class: "sumhead" }, el("strong", { text: `${y !== Y ? y + "年" : ""}${m}月` }), el("small", { text: ["今月", "来月", "再来月"][i] }), el("span", { class: "state" + (all && fin < all && !i ? " late" : ""), text: state }), icon("M9 5l7 7-7 7")),
+      el("span", { class: "sumhead" }, el("strong", { text: `${y !== Y ? y + "年" : ""}${m}月` }), el("small", { text: ["先月", "今月", "来月", "再来月"][i + 1] }), el("span", { class: "state" + (all && fin < all && i < 1 ? " late" : ""), text: state }), icon("M9 5l7 7-7 7")),
       el("span", { class: "nums" }, num("誕生日", all), num("連絡済", fin)), el("span", { class: "bar", "aria-hidden": "true" }, fill));
   };
-  return [...out, ...[0, 1, 2].map(card), ...tips.filter(n => !isWarn(n))];
+  return [...out, ...[-1, 0, 1, 2].map(card), ...tips.filter(n => !isWarn(n))];
 }
 
 /* ---- 誕生日（月ごとの一覧） ---- */
