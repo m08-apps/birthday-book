@@ -251,7 +251,7 @@ function loadZip() {                     // 入力画面を開いたときに、
     document.head.append(s);
   }).catch(e => { zipReady = undefined; throw e; });
 }
-async function findZip(zip) {            // "638-0041" → ["奈良県吉野郡下市町…"]
+async function findZip(zip) {            // "100-0001" → ["東京都千代田区千代田"]
   const { cities, rows } = await loadZip(), head = zip.slice(0, 3) + "|", low = zip.slice(4), out = [];
   for (const line of rows) {
     if (!line.startsWith(head)) continue;
