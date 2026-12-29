@@ -105,6 +105,7 @@ h1{font-size:26px}
 .note .btn{margin-top:10px}
 .body{margin-top:8px}
 .bad{font-size:14px;padding-left:1.3em;max-height:180px;overflow-y:auto}
+.weak{font-size:14px;color:var(--today);margin-top:6px}
 .foot{font-size:14px;color:var(--sub);margin-top:16px}
 .field input[aria-invalid]{border:2px solid var(--today)}
 .sheet:focus{outline:none}

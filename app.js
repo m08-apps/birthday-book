@@ -1,6 +1,6 @@
 "use strict";
 /* 誕生日名簿。名簿は暗号化してこの端末の中だけに保存し、外部へは送らない。 */
-const DB = "birthday-book", PASS_MIN = 12, BACKUP_DAYS = 30, PBKDF2_ROUNDS = 600000;
+const DB = "birthday-book", PASS_MIN = 4, PASS_SAFE = 12, BACKUP_DAYS = 30, PBKDF2_ROUNDS = 600000;
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, "0");
 const lastDay = (y, m) => new Date(y, m, 0).getDate();
@@ -462,7 +462,7 @@ function form(id) {
 function settings() {
   const card = (h, p, ...b) => el("section", { class: "set" }, el("h2", { text: h }), el("p", { text: p }), el("div", { class: "acts" }, ...b));
   return [el("h1", { text: "設定" }), ...notices().filter(n => n.classList.contains("warn")),
-    card("控え", S.lastBackup ? `最後の控え：${S.lastBackup.replaceAll("-", "/")}。合言葉で暗号化したファイルにします。` : "控えはまだありません。合言葉で暗号化したファイルにします。", btn("控えを作る", backup), btn("控えから戻す", restore, "sub")),
+    card("控え", S.lastBackup ? `最後の控え：${S.lastBackup.replaceAll("-", "/")}。パスワードで暗号化したファイルにします。` : "控えはまだありません。パスワードで暗号化したファイルにします。", btn("控えを作る", backup), btn("控えから戻す", restore, "sub")),
     card("Excelの名簿を取り込む", "Excelで「CSV」の形で保存したファイルを読み込みます。1行目に「氏名」「生年月日」などの見出しが必要です。", btn("CSVを選ぶ", importCsv, "sub")),
     el("p", { class: "foot", text: "名簿は暗号化して、この端末の中だけに保存します。外部へは送りません。" }),
     el("p", { class: "foot", text: "郵便番号の住所は、日本郵便株式会社の郵便番号データ（2026年12月28日更新）をアプリに内蔵したものです。" })];
@@ -521,7 +521,7 @@ async function importCsv() {
     el("div", { class: "acts" }, btn("やめる", close, "sub"), r.add.length ? btn("取り込む", go) : null));
 }
 
-/* ---- 控え（AES-GCM で暗号化。鍵は合言葉から PBKDF2 で作る） ---- */
+/* ---- 控え（AES-GCM で暗号化。鍵はパスワードから PBKDF2 で作る） ---- */
 const b64 = u => { let s = ""; u.forEach(c => s += String.fromCharCode(c)); return btoa(s); };
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 async function keyFrom(pass, salt, use) {
@@ -541,18 +541,21 @@ async function unseal(pass, text) {
 const passField = (label, mode) => { const i = el("input", { type: "password", autocomplete: mode }); return [i, el("label", { class: "field" }, el("span", { text: label }), i)]; };
 function backup() {
   if (!S.people.length) return toast("名簿がまだありません");
-  const [a, fa] = passField("合言葉（12文字以上）", "new-password"), [b, fb] = passField("合言葉をもう一度", "new-password"), err = el("p", { class: "err", role: "alert" }), ok = el("button", { class: "btn", text: "控えを作る" });
+  const [a, fa] = passField(`パスワード（${PASS_MIN}桁以上）`, "new-password"), [b, fb] = passField("パスワードをもう一度", "new-password"), err = el("p", { class: "err", role: "alert" }), ok = el("button", { class: "btn", text: "控えを作る" });
+  /* 短いパスワードは、控えのファイルが人に渡ると総当たりで開けられる。使えるが、注意を出す */
+  const weak = el("p", { class: "weak", role: "status" });
+  a.addEventListener("input", () => { const t = a.value && a.value.length < PASS_SAFE ? `短いと、控えのファイルが人に渡ったときに開けられやすくなります。${PASS_SAFE}文字以上がおすすめです。` : ""; if (weak.textContent !== t) weak.textContent = t; });
   const make = async e => {
     e.preventDefault();
-    if (a.value.length < PASS_MIN) { err.textContent = "合言葉は12文字以上にしてください。"; a.focus(); return; }
-    if (a.value !== b.value) { err.textContent = "2つの合言葉が違います。"; b.focus(); return; }
+    if (a.value.trim().length < PASS_MIN) { err.textContent = `パスワードは${PASS_MIN}桁以上にしてください。`; a.focus(); return; }
+    if (a.value !== b.value) { err.textContent = "2つのパスワードが違います。"; b.focus(); return; }
     ok.disabled = true; ok.textContent = "作成中…";
     try {
       const file = new File([await seal(a.value, { v: 1, people: S.people, done: S.done })], `誕生日名簿の控え_${todayIso().replaceAll("-", "")}.txt`, { type: "text/plain" });
       ready(file, S.people.length);
     } catch { err.textContent = "控えを作れませんでした。"; ok.disabled = false; ok.textContent = "控えを作る"; }
   };
-  openFixed("控えを作る", el("form", { novalidate: true, onsubmit: make }, el("h2", { text: "控えを作る" }), el("p", { class: "body", text: "合言葉を忘れると、控えは開けません。忘れない場所に書き留めてください。" }), fa, fb, err, el("div", { class: "acts" }, btn("キャンセル", close, "sub"), ok)));
+  openFixed("控えを作る", el("form", { novalidate: true, onsubmit: make }, el("h2", { text: "控えを作る" }), el("p", { class: "body", text: "パスワードを忘れると、控えは開けません。忘れない場所に書き留めてください。" }), fa, weak, fb, err, el("div", { class: "acts" }, btn("キャンセル", close, "sub"), ok)));
 }
 function ready(file, n) {                // iPhoneでは共有画面から「ファイル」に保存する
   const finish = async () => { await commit(() => { S.lastBackup = todayIso(); S.changed = false; }, false); close(); render(); toast("控えを保存しました"); };
@@ -570,15 +573,15 @@ async function restore() {
   if (file.size > 2e7) return toast("控えのファイルではありません");
   const text = await file.text(); let head; try { head = JSON.parse(text); } catch { /* 下で知らせる */ }
   if (head?.app !== "birthday-book") return toast("控えのファイルではありません");
-  const [a, fa] = passField("合言葉", "current-password"), err = el("p", { class: "err", role: "alert" }), ok = el("button", { class: "btn", text: "開く" });
+  const [a, fa] = passField("パスワード", "current-password"), err = el("p", { class: "err", role: "alert" }), ok = el("button", { class: "btn", text: "開く" });
   const go = async e => {
     e.preventDefault(); ok.disabled = true; ok.textContent = "確認中…"; err.textContent = "";
-    let s = null; try { s = readState(await unseal(a.value, text)); } catch { /* 合言葉違い・破損 */ }
-    if (!s) { err.textContent = "開けません。合言葉が違うか、ファイルが壊れています。"; ok.disabled = false; ok.textContent = "開く"; a.focus(); return; }
+    let s = null; try { s = readState(await unseal(a.value, text)); } catch { /* パスワード違い・破損 */ }
+    if (!s) { err.textContent = "開けません。パスワードが違うか、ファイルが壊れています。"; ok.disabled = false; ok.textContent = "開く"; a.focus(); return; }
     const put = async () => { const was = broken; broken = false; if (await commit(() => { S = s; S.lastBackup = todayIso(); S.changed = false; }, false)) { close(); render(); toast(`${s.people.length}人の名簿に戻しました`); } else broken = was; };
     openFixed("控えから戻す", el("h2", { text: `控えの${s.people.length}人に置きかえます` }), el("p", { class: "body", text: `今の名簿（${S.people.length}人）と連絡済の記録は消えます。元に戻せません。` }), el("div", { class: "acts" }, btn("やめる", close, "sub"), btn("置きかえる", put)));
   };
-  openFixed("控えから戻す", el("form", { novalidate: true, onsubmit: go }, el("h2", { text: "控えから戻す" }), fa, err, el("div", { class: "acts" }, btn("キャンセル", close, "sub"), ok)));
+  openFixed("控えから戻す", el("form", { novalidate: true, onsubmit: go }, el("h2", { text: "控えから戻す" }), fa, el("p", { class: "foot", text: "以前の版で決めた合言葉も、そのまま使えます。" }), err, el("div", { class: "acts" }, btn("キャンセル", close, "sub"), ok)));
 }
 
 /* ---- 画面の土台 ---- */
